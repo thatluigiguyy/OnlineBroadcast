@@ -25,6 +25,10 @@ export async function api(path, { method = 'GET', body } = {}) {
   let res;
   try { res = await fetch(`${API}/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined }); }
   catch { const e = new Error('Cannot reach the OnlineBroadcast server right now.'); e.offline = true; throw e; }
+  // a non-JSON reply means we reached a static host (e.g. GitHub Pages), not the server
+  if (!(res.headers.get('content-type') || '').includes('json')) {
+    const e = new Error('Cannot reach the OnlineBroadcast server right now.'); e.offline = true; throw e;
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
