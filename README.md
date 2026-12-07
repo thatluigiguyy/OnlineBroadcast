@@ -22,7 +22,10 @@ winget install Gyan.FFmpeg
 ## Studio features
 
 - **Scenes** with crossfade transitions and hotkeys (1–9)
-- **Elements:** screen/window capture, webcam (green screen, circle crop, borders), images/GIFs, text with live variables (`{time}` `{uptime}` `{followers}` `{viewers}`), countdown/clock/stopwatch, chat box (Twitch or OnlineBroadcast), follow alerts with sound, follower goal bar, scrolling ticker, shapes, particles and animated backgrounds
+- **24 elements:**
+  - *Sources:* screen/window capture, webcam (green screen, circle crop, borders), images/GIFs, video files (with sound on stream), browser sources (any web page or widget), slideshows
+  - *Overlays:* text with live variables (`{time}` `{uptime}` `{followers}` `{viewers}`), countdown/clock/stopwatch, rotating messages, lower thirds, social links, scrolling ticker, QR codes, shapes, particles, animated backgrounds
+  - *Interactive:* chat box (Twitch or OnlineBroadcast), follow alerts with **your own GIF and sound**, latest follower, chat polls (viewers vote 1/2/3 in chat), hype meter, chat reactions, follower goal bar, audio visualizer
 - **Smart countdown:** starts when you go live, then unmutes your mic and switches to your Live scene when it ends
 - **Multistream** to several platforms at once, plus optional local recording
 - **GPU encoding** (NVIDIA NVENC, AMD AMF, Intel Quick Sync) detected automatically

@@ -1,7 +1,7 @@
 {
   "name": "onlinebroadcast-studio",
   "productName": "OnlineBroadcast Studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OnlineBroadcast Studio - stream to Twitch, YouTube, Kick, TikTok and OnlineBroadcast with custom overlay elements",
   "author": "OnlineBroadcast",
   "main": "main.js",
@@ -15,9 +15,20 @@
     "appId": "app.onlinebroadcast.studio",
     "productName": "OnlineBroadcast Studio",
     "artifactName": "OnlineBroadcast-Studio-Setup-${version}.${ext}",
-    "directories": { "output": "release", "buildResources": "build" },
-    "files": ["main.js", "preload.js", "renderer/**/*", "package.json"],
-    "win": { "target": "nsis", "icon": "build/icon.png" },
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
@@ -29,5 +40,8 @@
   "devDependencies": {
     "electron": "^39.0.0",
     "electron-builder": "^26.0.0"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
   }
 }

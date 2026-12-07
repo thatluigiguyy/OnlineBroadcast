@@ -387,30 +387,49 @@
 
     alerts: {
       label: 'Alerts', size: [900, 240], cat: 'Interactive',
-      defaults: { followText: '{user} just followed!', subText: 'Welcome to the community', duration: 6, accent: '#e5e5ea', textColor: '#ffffff', font: 'Segoe UI Variable Display', sound: true, style: 'slide' },
+      defaults: {
+        followText: '{user} just followed!', subText: 'Welcome to the community', duration: 6, accent: '#e5e5ea', textColor: '#ffffff', font: 'Segoe UI Variable Display', sound: true, style: 'slide',
+        media: '', mediaName: '', mediaLayout: 'left', customSound: '', soundName: '', soundVolume: 80, showCard: true,
+      },
       fields: [
         { key: 'followText', label: 'Follow message', type: 'text', hint: 'Follows come from your OnlineBroadcast channel (Settings → OnlineBroadcast account).' },
         { key: 'subText', label: 'Sub-line', type: 'text' },
+        { key: 'media', label: 'Alert GIF / image', type: 'file', kind: 'image', nameKey: 'mediaName', hint: 'Animated GIFs play on stream.' },
+        { key: 'mediaLayout', label: 'GIF position', type: 'select', options: [['left', 'Left of text'], ['top', 'Above text'], ['background', 'Behind text'], ['only', 'GIF only (no card)']] },
+        { key: 'sound', label: 'Play sound (on stream)', type: 'checkbox' },
+        { key: 'customSound', label: 'Custom sound', type: 'file', kind: 'audio', nameKey: 'soundName', hint: 'MP3, WAV, OGG or M4A. Empty = built-in chime.' },
+        { key: 'soundVolume', label: 'Sound volume', type: 'range', min: 0, max: 150 },
         { key: 'duration', label: 'Duration (s)', type: 'number', min: 1, max: 30 },
         { key: 'style', label: 'Animation', type: 'select', options: [['slide', 'Slide'], ['pop', 'Pop'], ['fade', 'Fade']] },
+        { key: 'showCard', label: 'Glass card behind text', type: 'checkbox' },
         { key: 'accent', label: 'Accent', type: 'color' },
         { key: 'textColor', label: 'Text color', type: 'color' },
         { key: 'font', label: 'Font', type: 'select', options: FONTS },
-        { key: 'sound', label: 'Play sound (on stream)', type: 'checkbox' },
         { key: 'test', label: 'Send test alert', type: 'button', action: (el, rt) => rt.enqueue && rt.enqueue({ user: 'TestViewer' }) },
       ],
-      mountKey: () => 'alerts',
-      mount(el, rt) {
+      mountKey: (el) => 'alerts:' + (el.props.media || '').length,
+      async mount(el, rt) {
         rt.queue = [];
         rt.current = null;
         rt.enqueue = (a) => rt.queue.push(a);
-        rt.cleanup = window.Studio.hubLink.on('follow', (e) => rt.enqueue({ user: e.user }));
+        const off = window.Studio.hubLink.on('follow', (e) => rt.enqueue({ user: e.user }));
+        let detach = () => {};
+        if (el.props.media) {
+          const img = new Image();
+          img.src = el.props.media;
+          await img.decode().catch(() => {});
+          // GIFs only animate while attached to the document
+          img.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+          document.body.appendChild(img);
+          rt.img = img; detach = () => img.remove();
+        }
+        rt.cleanup = () => { off(); detach(); };
       },
       draw(ctx, el, rt, now) {
         const p = el.props;
         if (!rt.current && rt.queue && rt.queue.length) {
           rt.current = { ...rt.queue.shift(), start: now };
-          if (p.sound) window.Studio.playChime();
+          if (p.sound) { if (p.customSound) window.Studio.playSound(p.customSound, p.soundVolume); else window.Studio.playChime(); }
         }
         if (!rt.current) {
           if (window.Studio.editing) placeholder(ctx, el, 'Alerts appear here', true);
@@ -425,30 +444,57 @@
         if (p.style === 'slide') ctx.translate(0, (1 - vis) * -el.h * 0.6);
         if (p.style === 'pop') { const s = 0.6 + 0.4 * vis + (inT < 1 ? Math.sin(inT * Math.PI) * 0.08 : 0); ctx.translate(el.w / 2, el.h / 2); ctx.scale(s, s); ctx.translate(-el.w / 2, -el.h / 2); }
         ctx.globalAlpha *= vis;
-        // liquid-glass card: dark translucent body, silver rim, top specular highlight
-        const R = Math.min(32, el.h / 3);
-        ctx.save();
-        ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 10;
-        ctx.fillStyle = 'rgba(22,22,26,0.82)'; rr(ctx, 0, 0, el.w, el.h, R); ctx.fill();
-        ctx.restore();
-        const sheen = ctx.createLinearGradient(0, 0, 0, el.h);
-        sheen.addColorStop(0, 'rgba(255,255,255,0.20)'); sheen.addColorStop(0.45, 'rgba(255,255,255,0.04)'); sheen.addColorStop(1, 'rgba(255,255,255,0.08)');
-        ctx.fillStyle = sheen; rr(ctx, 0, 0, el.w, el.h, R); ctx.fill();
-        const rim = ctx.createLinearGradient(0, 0, 0, el.h);
-        rim.addColorStop(0, 'rgba(255,255,255,0.7)'); rim.addColorStop(0.5, 'rgba(255,255,255,0.15)'); rim.addColorStop(1, 'rgba(255,255,255,0.35)');
-        ctx.lineWidth = 2; ctx.strokeStyle = rim; rr(ctx, 1, 1, el.w - 2, el.h - 2, R - 1); ctx.stroke();
-        ctx.fillStyle = p.accent; rr(ctx, el.w / 2 - 40, el.h - 18, 80, 5, 3); ctx.fill(); // accent pill
-        // shimmer
-        const sx = ((t * 600) % (el.w * 2)) - el.w * 0.5;
-        const sh = ctx.createLinearGradient(sx, 0, sx + 200, 0);
-        sh.addColorStop(0, 'rgba(255,255,255,0)'); sh.addColorStop(0.5, 'rgba(255,255,255,0.22)'); sh.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.save(); rr(ctx, 0, 0, el.w, el.h, 28); ctx.clip(); ctx.fillStyle = sh; ctx.fillRect(0, 0, el.w, el.h); ctx.restore();
+        const img = rt.img && rt.img.naturalWidth ? rt.img : null;
+        const layout = img ? p.mediaLayout : 'none';
+        if (layout === 'only') { drawFit(ctx, img, img.naturalWidth, img.naturalHeight, el.w, el.h, 'contain'); ctx.restore(); return; }
+        // card area (for "above text" the GIF takes the top part of the box)
+        let cy = 0, ch = el.h;
+        if (layout === 'top') { ch = Math.round(el.h * 0.42); cy = el.h - ch; drawFit(ctx, img, img.naturalWidth, img.naturalHeight, el.w, cy - 8, 'contain'); }
+        const R = Math.min(32, ch / 3);
+        ctx.save(); ctx.translate(0, cy);
+        if (p.showCard) {
+          // liquid-glass card: dark translucent body, silver rim, top specular highlight
+          ctx.save();
+          ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 10;
+          ctx.fillStyle = 'rgba(22,22,26,0.82)'; rr(ctx, 0, 0, el.w, ch, R); ctx.fill();
+          ctx.restore();
+        }
+        if (layout === 'background') {
+          ctx.save(); rr(ctx, 0, 0, el.w, ch, R); ctx.clip();
+          drawFit(ctx, img, img.naturalWidth, img.naturalHeight, el.w, ch, 'cover');
+          ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(0, 0, el.w, ch);
+          ctx.restore();
+        }
+        if (p.showCard) {
+          const sheen = ctx.createLinearGradient(0, 0, 0, ch);
+          sheen.addColorStop(0, 'rgba(255,255,255,0.20)'); sheen.addColorStop(0.45, 'rgba(255,255,255,0.04)'); sheen.addColorStop(1, 'rgba(255,255,255,0.08)');
+          ctx.fillStyle = sheen; rr(ctx, 0, 0, el.w, ch, R); ctx.fill();
+          const rim = ctx.createLinearGradient(0, 0, 0, ch);
+          rim.addColorStop(0, 'rgba(255,255,255,0.7)'); rim.addColorStop(0.5, 'rgba(255,255,255,0.15)'); rim.addColorStop(1, 'rgba(255,255,255,0.35)');
+          ctx.lineWidth = 2; ctx.strokeStyle = rim; rr(ctx, 1, 1, el.w - 2, ch - 2, R - 1); ctx.stroke();
+          ctx.fillStyle = p.accent; rr(ctx, el.w / 2 - 40, ch - 18, 80, 5, 3); ctx.fill(); // accent pill
+          // shimmer
+          const sx = ((t * 600) % (el.w * 2)) - el.w * 0.5;
+          const sh = ctx.createLinearGradient(sx, 0, sx + 200, 0);
+          sh.addColorStop(0, 'rgba(255,255,255,0)'); sh.addColorStop(0.5, 'rgba(255,255,255,0.22)'); sh.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.save(); rr(ctx, 0, 0, el.w, ch, R); ctx.clip(); ctx.fillStyle = sh; ctx.fillRect(0, 0, el.w, ch); ctx.restore();
+        }
+        // text area (GIF on the left takes a square on the left side)
+        let tx = 0, tw = el.w;
+        if (layout === 'left') {
+          const pad = Math.round(ch * 0.1), s = ch - pad * 2;
+          ctx.save(); ctx.translate(pad, pad); rr(ctx, 0, 0, s, s, Math.min(20, s / 5)); ctx.clip();
+          drawFit(ctx, img, img.naturalWidth, img.naturalHeight, s, s, 'cover'); ctx.restore();
+          tx = s + pad * 2; tw = el.w - tx - pad;
+        }
         ctx.fillStyle = p.textColor; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        const big = Math.min(el.h * 0.3, el.w / 14);
+        if (!p.showCard) { ctx.shadowColor = 'rgba(0,0,0,0.75)'; ctx.shadowBlur = 12; ctx.shadowOffsetY = 2; }
+        const big = Math.min(ch * 0.3, tw / 13);
         ctx.font = `800 ${big}px "${p.font}"`;
-        ctx.fillText(p.followText.replace(/\{user\}/g, rt.current.user), el.w / 2, el.h * 0.42, el.w - 40);
+        ctx.fillText(p.followText.replace(/\{user\}/g, rt.current.user), tx + tw / 2, ch * 0.42, tw - 30);
         ctx.font = `500 ${big * 0.5}px "${p.font}"`; ctx.globalAlpha *= 0.9;
-        ctx.fillText(p.subText.replace(/\{user\}/g, rt.current.user), el.w / 2, el.h * 0.7, el.w - 40);
+        ctx.fillText(p.subText.replace(/\{user\}/g, rt.current.user), tx + tw / 2, ch * 0.7, tw - 30);
+        ctx.restore();
         ctx.restore();
       },
     },
@@ -633,6 +679,476 @@
     return '#' + ((c(n >> 16) << 16) | (c((n >> 8) & 255) << 8) | c(n & 255)).toString(16).padStart(6, '0');
   }
 
+  // ======================= more elements =======================
+  const ease3 = (x) => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
+  const chatFields = [
+    { key: 'source', label: 'Chat from', type: 'select', options: [['twitch', 'Twitch'], ['hub', 'OnlineBroadcast (your site)'], ['demo', 'Demo messages']] },
+    { key: 'channel', label: 'Twitch channel', type: 'text', hint: 'Only needed for Twitch.' },
+  ];
+  function glassCard(ctx, w, h, r) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 8;
+    ctx.fillStyle = 'rgba(22,22,26,0.8)'; rr(ctx, 0, 0, w, h, r); ctx.fill();
+    ctx.restore();
+    const sheen = ctx.createLinearGradient(0, 0, 0, h);
+    sheen.addColorStop(0, 'rgba(255,255,255,0.18)'); sheen.addColorStop(0.5, 'rgba(255,255,255,0.03)'); sheen.addColorStop(1, 'rgba(255,255,255,0.07)');
+    ctx.fillStyle = sheen; rr(ctx, 0, 0, w, h, r); ctx.fill();
+    const rim = ctx.createLinearGradient(0, 0, 0, h);
+    rim.addColorStop(0, 'rgba(255,255,255,0.6)'); rim.addColorStop(0.5, 'rgba(255,255,255,0.12)'); rim.addColorStop(1, 'rgba(255,255,255,0.3)');
+    ctx.lineWidth = 1.5; ctx.strokeStyle = rim; rr(ctx, 0.75, 0.75, w - 1.5, h - 1.5, r); ctx.stroke();
+  }
+  const PLATFORM_BADGES = {
+    twitch: ['#9146ff', 'Tw'], youtube: ['#ff0033', 'YT'], tiktok: ['#18181b', 'Tk'], kick: ['#3ccf0e', 'K'], x: ['#111111', 'X'], twitter: ['#111111', 'X'],
+    instagram: ['#e1306c', 'IG'], discord: ['#5865f2', 'D'], facebook: ['#1877f2', 'f'], onlinebroadcast: ['#d8d8de', 'OB'], web: ['#3a3a40', 'W'],
+  };
+  const starPath = new Path2D('M0 -10 L2.9 -3.1 L10 -3.1 L4.3 1.4 L6.5 8.5 L0 4.2 L-6.5 8.5 L-4.3 1.4 L-10 -3.1 L-2.9 -3.1 Z');
+
+  Object.assign(TYPES, {
+    video: {
+      label: 'Video / media file', size: [960, 540], cat: 'Sources', desc: 'Play an MP4 or WebM, with its sound on stream',
+      defaults: { src: '', name: '', fit: 'contain', loop: true, volume: 80, muted: false, monitor: false, radius: 0 },
+      fields: [
+        { key: 'src', label: 'Video file', type: 'file', kind: 'video', nameKey: 'name' },
+        { key: 'fit', label: 'Fit', type: 'select', options: FIT },
+        { key: 'loop', label: 'Loop', type: 'checkbox' },
+        { key: 'volume', label: 'Volume', type: 'range', min: 0, max: 150 },
+        { key: 'muted', label: 'Mute', type: 'checkbox' },
+        { key: 'monitor', label: 'Also play on my speakers', type: 'checkbox' },
+        { key: 'radius', label: 'Corner radius', type: 'range', min: 0, max: 200 },
+        { key: 'restart', label: 'Restart video', type: 'button', action: (el, rt) => { if (rt.video) { rt.video.currentTime = 0; rt.video.play().catch(() => {}); } } },
+      ],
+      mountKey: (el) => el.props.src,
+      async mount(el, rt) {
+        if (!el.props.src) return;
+        const v = document.createElement('video');
+        v.src = el.props.src; v.playsInline = true; v.loop = !!el.props.loop; v.crossOrigin = 'anonymous';
+        rt.video = v;
+        const S = window.Studio;
+        if (S.audioCtx) {
+          rt.node = S.audioCtx.createMediaElementSource(v);
+          rt.gain = S.audioCtx.createGain(); rt.node.connect(rt.gain);
+          if (S.audioOut) rt.gain.connect(S.audioOut);
+          rt.mon = S.audioCtx.createGain(); rt.gain.connect(rt.mon); rt.mon.connect(S.audioCtx.destination);
+        }
+        v.addEventListener('error', () => { rt.error = "Can't play this video file"; });
+        await v.play().catch(() => {});
+        rt.cleanup = () => { v.pause(); v.removeAttribute('src'); v.load(); try { rt.node && rt.node.disconnect(); rt.gain && rt.gain.disconnect(); } catch {} };
+      },
+      draw(ctx, el, rt) {
+        const p = el.props, v = rt.video;
+        if (!v || !v.videoWidth) return placeholder(ctx, el, rt.error || (p.src ? 'Loading video…' : 'Choose a video file →'));
+        v.loop = !!p.loop;
+        if (rt.gain) rt.gain.gain.value = p.muted ? 0 : p.volume / 100;
+        if (rt.mon) rt.mon.gain.value = p.monitor ? 1 : 0;
+        if (v.paused && !v.ended) v.play().catch(() => {});
+        ctx.save();
+        if (p.radius) { rr(ctx, 0, 0, el.w, el.h, p.radius); ctx.clip(); }
+        drawFit(ctx, v, v.videoWidth, v.videoHeight, el.w, el.h, p.fit);
+        ctx.restore();
+      },
+    },
+
+    browser: {
+      label: 'Browser source', size: [800, 600], cat: 'Sources', desc: 'Any web page or widget (alerts, goals, donation bars)',
+      defaults: { url: 'https://', fps: 30, css: 'html, body { background: transparent !important; }', audio: false },
+      fields: [
+        { key: 'url', label: 'Web address', type: 'text', hint: 'Press Enter or click away to load. The page renders at this element\'s size when loaded.' },
+        { key: 'css', label: 'Custom CSS', type: 'textarea' },
+        { key: 'fps', label: 'Frame rate', type: 'select', options: [[10, '10 fps'], [15, '15 fps'], [30, '30 fps']] },
+        { key: 'audio', label: 'Page sound (plays on your speakers)', type: 'checkbox' },
+        { key: 'reload', label: 'Reload page', type: 'button', action: (el) => window.studioApi.browserReload(el.id) },
+        { key: 'resize', label: 'Re-render at current size', type: 'button', action: (el) => { el.props._v = Date.now(); } },
+      ],
+      mountKey: (el) => [el.props.url, el.props.css, el.props.fps, el.props.audio, el.props._v || 0].join('|'),
+      async mount(el, rt) {
+        rt.canvas = document.createElement('canvas');
+        rt.cctx = rt.canvas.getContext('2d');
+        const off = window.Studio.onBrowserFrame(el.id, (f) => {
+          if (f.error) { rt.error = f.error; return; }
+          const px = new Uint8ClampedArray(f.data.buffer, f.data.byteOffset, f.data.byteLength);
+          for (let i = 0; i < px.length; i += 4) { const b = px[i]; px[i] = px[i + 2]; px[i + 2] = b; } // BGRA -> RGBA
+          if (rt.canvas.width !== f.w || rt.canvas.height !== f.h) { rt.canvas.width = f.w; rt.canvas.height = f.h; }
+          rt.cctx.putImageData(new ImageData(px, f.w, f.h), 0, 0);
+          rt.ready = true; rt.error = null;
+        });
+        const res = await window.studioApi.browserOpen(el.id, { url: el.props.url, width: el.w, height: el.h, fps: +el.props.fps || 30, css: el.props.css, audio: !!el.props.audio });
+        if (res && res.error) rt.error = res.error;
+        rt.cleanup = () => { off(); window.studioApi.browserClose(el.id); };
+      },
+      draw(ctx, el, rt) {
+        if (!rt.ready) return placeholder(ctx, el, rt.error || 'Loading page…');
+        ctx.drawImage(rt.canvas, 0, 0, el.w, el.h);
+      },
+    },
+
+    slideshow: {
+      label: 'Slideshow', size: [960, 540], cat: 'Sources', desc: 'Rotate through your images with fades',
+      defaults: { images: [], interval: 6, fit: 'cover', transition: 'fade', radius: 0, shuffle: false },
+      fields: [
+        { key: 'images', label: 'Images', type: 'images' },
+        { key: 'interval', label: 'Seconds per image', type: 'number', min: 1, max: 600 },
+        { key: 'transition', label: 'Transition', type: 'select', options: [['fade', 'Fade'], ['slide', 'Slide'], ['none', 'Cut']] },
+        { key: 'fit', label: 'Fit', type: 'select', options: FIT },
+        { key: 'radius', label: 'Corner radius', type: 'range', min: 0, max: 200 },
+      ],
+      mountKey: (el) => (el.props.images || []).map((i) => i.dataUrl.length).join(','),
+      async mount(el, rt) {
+        rt.imgs = await Promise.all((el.props.images || []).map(async (im) => { const i = new Image(); i.src = im.dataUrl; await i.decode().catch(() => {}); return i; }));
+        rt.start = performance.now();
+      },
+      draw(ctx, el, rt, now) {
+        const p = el.props, imgs = (rt.imgs || []).filter((i) => i.naturalWidth);
+        if (!imgs.length) return placeholder(ctx, el, 'Add images →');
+        const per = Math.max(1, p.interval) * 1000, t = now - rt.start;
+        const idx = Math.floor(t / per) % imgs.length, next = (idx + 1) % imgs.length;
+        const into = (t % per) / per, tr = Math.min(1, 900 / per);
+        const k = imgs.length > 1 && p.transition !== 'none' ? ease3((into - (1 - tr)) / tr) : 0;
+        ctx.save();
+        if (p.radius) { rr(ctx, 0, 0, el.w, el.h, p.radius); ctx.clip(); }
+        const drawI = (im) => drawFit(ctx, im, im.naturalWidth, im.naturalHeight, el.w, el.h, p.fit);
+        if (p.transition === 'slide' && k > 0) {
+          ctx.save(); ctx.translate(-k * el.w, 0); drawI(imgs[idx]); ctx.restore();
+          ctx.save(); ctx.translate((1 - k) * el.w, 0); drawI(imgs[next]); ctx.restore();
+        } else {
+          drawI(imgs[idx]);
+          if (k > 0) { ctx.globalAlpha *= k; drawI(imgs[next]); }
+        }
+        ctx.restore();
+      },
+    },
+
+    lowerthird: {
+      label: 'Lower third', size: [900, 150], cat: 'Overlays', desc: 'Your name and tagline that slides in',
+      defaults: { title: 'Your Name', subtitle: 'Live every weekday', accent: '#e5e5ea', textColor: '#ffffff', font: 'Segoe UI Variable Display', mode: 'interval', every: 5, show: 12 },
+      fields: [
+        { key: 'title', label: 'Title', type: 'text' },
+        { key: 'subtitle', label: 'Subtitle', type: 'text' },
+        { key: 'mode', label: 'When to show', type: 'select', options: [['interval', 'Every few minutes'], ['always', 'Always']] },
+        { key: 'every', label: 'Show every (minutes)', type: 'number', min: 1, max: 120 },
+        { key: 'show', label: 'Stay on screen (seconds)', type: 'number', min: 3, max: 120 },
+        { key: 'accent', label: 'Accent', type: 'color' },
+        { key: 'textColor', label: 'Text color', type: 'color' },
+        { key: 'font', label: 'Font', type: 'select', options: FONTS },
+        { key: 'now', label: 'Show it now', type: 'button', action: (el, rt) => { rt.forceAt = performance.now(); } },
+      ],
+      mount(el, rt) { rt.start = performance.now(); },
+      draw(ctx, el, rt, now) {
+        const p = el.props;
+        let vis = 1;
+        if (p.mode !== 'always') {
+          const showMs = p.show * 1000;
+          let t = rt.forceAt != null && now - rt.forceAt < showMs ? now - rt.forceAt : (now - rt.start) % (Math.max(1, p.every) * 60000);
+          vis = t < showMs ? Math.min(ease3(t / 600), ease3((showMs - t) / 600)) : 0;
+          if (rt.forceAt != null && now - rt.forceAt >= showMs) rt.forceAt = null;
+        }
+        if (vis <= 0) { if (window.Studio.editing) placeholder(ctx, el, 'Lower third (hidden until its turn)', true); return; }
+        const h = el.h, w = el.w * (0.35 + 0.65 * vis);
+        ctx.save(); ctx.globalAlpha *= Math.min(1, vis * 1.5);
+        ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+        glassCard(ctx, el.w, h, h * 0.22);
+        ctx.fillStyle = p.accent; rr(ctx, h * 0.16, h * 0.2, Math.max(4, h * 0.05), h * 0.6, 4); ctx.fill();
+        const x = h * 0.36;
+        ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+        ctx.fillStyle = p.textColor; ctx.font = `700 ${h * 0.34}px "${p.font}"`;
+        ctx.fillText(p.title, x, h * 0.52, el.w - x - 20);
+        ctx.globalAlpha *= 0.75; ctx.font = `500 ${h * 0.2}px "${p.font}"`;
+        ctx.fillText(p.subtitle, x, h * 0.8, el.w - x - 20);
+        ctx.restore();
+      },
+    },
+
+    social: {
+      label: 'Social links', size: [620, 90], cat: 'Overlays', desc: 'Rotating handles with platform badges',
+      defaults: { entries: 'twitch: yourname\nyoutube: @yourname\ntiktok: @yourname\ndiscord: discord.gg/yourcode', interval: 5, font: 'Segoe UI Variable Display', textColor: '#ffffff', card: true },
+      fields: [
+        { key: 'entries', label: 'Links (platform: handle, one per line)', type: 'textarea', hint: 'Platforms: twitch, youtube, tiktok, kick, x, instagram, discord, facebook, onlinebroadcast, web' },
+        { key: 'interval', label: 'Seconds per link', type: 'number', min: 2, max: 60 },
+        { key: 'card', label: 'Glass card', type: 'checkbox' },
+        { key: 'textColor', label: 'Text color', type: 'color' },
+        { key: 'font', label: 'Font', type: 'select', options: FONTS },
+      ],
+      draw(ctx, el, rt, now) {
+        const p = el.props;
+        const items = String(p.entries).split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+          const m = l.match(/^([a-z]+)\s*:\s*(.+)$/i);
+          return m ? { plat: m[1].toLowerCase(), handle: m[2] } : { plat: 'web', handle: l };
+        });
+        if (!items.length) return placeholder(ctx, el, 'Add your links →');
+        const per = Math.max(2, p.interval) * 1000, t = now % (per * items.length);
+        const idx = Math.floor(t / per), into = (t % per) / per;
+        const inK = ease3(into * per / 500), outK = ease3((per - into * per) / 500);
+        const k = items.length > 1 ? Math.min(inK, outK) : 1;
+        const it = items[idx], h = el.h;
+        if (p.card) glassCard(ctx, el.w, h, h / 2);
+        ctx.save();
+        ctx.globalAlpha *= k; ctx.translate(0, (1 - k) * h * 0.35);
+        const [bg, mono] = PLATFORM_BADGES[it.plat] || PLATFORM_BADGES.web;
+        const s = h * 0.6, bx = (h - s) / 2;
+        ctx.fillStyle = bg; rr(ctx, bx, bx, s, s, s * 0.28); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1.5; rr(ctx, bx, bx, s, s, s * 0.28); ctx.stroke();
+        ctx.fillStyle = it.plat === 'onlinebroadcast' ? '#1c1c1e' : '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = `800 ${s * 0.42}px "${p.font}"`; ctx.fillText(mono, bx + s / 2, bx + s / 2 + 1);
+        ctx.fillStyle = p.textColor; ctx.textAlign = 'left'; ctx.font = `600 ${h * 0.36}px "${p.font}"`;
+        ctx.fillText(it.handle, h + 4, h / 2 + 1, el.w - h - 24);
+        ctx.restore();
+      },
+    },
+
+    rotating: {
+      label: 'Rotating messages', size: [900, 110], cat: 'Overlays', desc: 'Cycles through your messages with a fade',
+      defaults: { ...textDefaults, lines: 'Thanks for watching\nFollow so you never miss a stream\nBe kind in chat', interval: 6, align: 'center', valign: 'middle', size: 52, bgOpacity: 0 },
+      fields: [{ key: 'lines', label: 'Messages (one per line)', type: 'textarea', hint: 'Variables work too: {time} {uptime} {followers}' },
+        { key: 'interval', label: 'Seconds per message', type: 'number', min: 1, max: 600 }, ...textFields],
+      draw(ctx, el, rt, now) {
+        const p = el.props;
+        const lines = String(p.lines).split('\n').map((l) => l.trim()).filter(Boolean);
+        if (!lines.length) return placeholder(ctx, el, 'Add messages →');
+        const per = Math.max(1, p.interval) * 1000, t = now % (per * lines.length);
+        const idx = Math.floor(t / per), ms = t % per;
+        const k = lines.length > 1 ? Math.min(ease3(ms / 450), ease3((per - ms) / 450)) : 1;
+        bgBox(ctx, p, el.w, el.h);
+        ctx.save(); ctx.globalAlpha *= k;
+        ctx.font = font(p);
+        styledText(ctx, p, wrap(ctx, vars(lines[idx]), el.w - p.padding * 2), el.w, el.h, p.size * 1.2);
+        ctx.restore();
+      },
+    },
+
+    qr: {
+      label: 'QR code', size: [260, 310], cat: 'Overlays', desc: 'Scannable link to your channel or socials',
+      defaults: { text: 'https://thatluigiguyy.github.io/OnlineBroadcast/', label: 'Scan to follow', dark: '#000000', light: '#ffffff', font: 'Segoe UI Variable Display' },
+      fields: [
+        { key: 'text', label: 'Link or text', type: 'text' },
+        { key: 'label', label: 'Caption', type: 'text' },
+        { key: 'dark', label: 'Code color', type: 'color' },
+        { key: 'light', label: 'Background', type: 'color' },
+        { key: 'font', label: 'Font', type: 'select', options: FONTS },
+      ],
+      mountKey: (el) => [el.props.text, el.props.dark, el.props.light].join('|'),
+      async mount(el, rt) {
+        const url = await window.studioApi.makeQr(el.props.text, { dark: el.props.dark + 'ff', light: el.props.light + 'ff' });
+        const img = new Image(); img.src = url; await img.decode().catch(() => {}); rt.img = img;
+      },
+      draw(ctx, el, rt) {
+        const p = el.props;
+        if (!rt.img) return placeholder(ctx, el, 'Making QR…');
+        const pad = Math.round(el.w * 0.07), hasLabel = !!p.label;
+        const labelH = hasLabel ? Math.max(24, el.w * 0.14) : 0;
+        const s = Math.min(el.w - pad * 2, el.h - pad * 2 - labelH);
+        ctx.fillStyle = p.light; rr(ctx, 0, 0, el.w, el.h, Math.min(24, el.w * 0.08)); ctx.fill();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(rt.img, (el.w - s) / 2, pad, s, s);
+        ctx.imageSmoothingEnabled = true;
+        if (hasLabel) {
+          ctx.fillStyle = p.dark; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.font = `700 ${labelH * 0.5}px "${p.font}"`;
+          ctx.fillText(p.label, el.w / 2, pad + s + labelH / 2 + pad * 0.2, el.w - pad * 2);
+        }
+      },
+    },
+
+    follower: {
+      label: 'Latest follower', size: [520, 110], cat: 'Interactive', desc: 'Shows who followed most recently',
+      defaults: { label: 'Latest follower', last: '', accent: '#ff6482', textColor: '#ffffff', font: 'Segoe UI Variable Display', card: true },
+      fields: [
+        { key: 'label', label: 'Label', type: 'text' },
+        { key: 'card', label: 'Glass card', type: 'checkbox' },
+        { key: 'accent', label: 'Heart color', type: 'color' },
+        { key: 'textColor', label: 'Text color', type: 'color' },
+        { key: 'font', label: 'Font', type: 'select', options: FONTS },
+        { key: 'test', label: 'Test follow', type: 'button', action: (el, rt) => { el.props.last = 'TestViewer'; rt.flash = performance.now(); } },
+      ],
+      mountKey: () => 'follower',
+      mount(el, rt) {
+        rt.cleanup = window.Studio.hubLink.on('follow', (e) => { el.props.last = e.user; rt.flash = performance.now(); window.Studio.save && window.Studio.save(); });
+      },
+      draw(ctx, el, rt, now) {
+        const p = el.props, h = el.h;
+        if (p.card) glassCard(ctx, el.w, h, h * 0.25);
+        const pop = rt.flash ? 1 + 0.25 * Math.max(0, 1 - (now - rt.flash) / 500) * Math.sin((now - rt.flash) / 40) : 1;
+        ctx.save(); ctx.translate(h * 0.5, h * 0.52); ctx.scale(h / 40 * pop, h / 40 * pop);
+        ctx.fillStyle = p.accent; ctx.fill(heartPath); ctx.restore();
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = p.textColor; ctx.globalAlpha *= 0.7; ctx.font = `600 ${h * 0.2}px "${p.font}"`;
+        ctx.fillText(p.label.toUpperCase(), h * 0.95, h * 0.4, el.w - h - 16);
+        ctx.globalAlpha /= 0.7; ctx.font = `700 ${h * 0.34}px "${p.font}"`;
+        ctx.fillText(p.last || 'No one yet', h * 0.95, h * 0.78, el.w - h - 16);
+      },
+    },
+
+    poll: {
+      label: 'Chat poll', size: [620, 360], cat: 'Interactive', desc: 'Viewers vote by typing 1, 2, 3… in chat',
+      defaults: { question: 'What should we play next?', options: 'Mario Kart\nMinecraft\nFortnite', source: 'twitch', channel: '', duration: 120, accent: '#e5e5ea', textColor: '#ffffff', font: 'Segoe UI Variable Display' },
+      fields: [
+        { key: 'question', label: 'Question', type: 'text' },
+        { key: 'options', label: 'Options (one per line, up to 6)', type: 'textarea' },
+        ...chatFields,
+        { key: 'duration', label: 'Duration (seconds, 0 = until ended)', type: 'number', min: 0, max: 3600 },
+        { key: 'start', label: 'Start poll', type: 'button', action: (el, rt) => { rt.votes = new Map(); rt.running = true; rt.started = performance.now(); } },
+        { key: 'end', label: 'End poll', type: 'button', action: (el, rt) => { rt.running = false; rt.ended = performance.now(); } },
+        { key: 'hide', label: 'Hide poll', type: 'button', action: (el, rt) => { rt.running = false; rt.started = null; } },
+        { key: 'accent', label: 'Bar color', type: 'color' },
+        { key: 'textColor', label: 'Text color', type: 'color' },
+        { key: 'font', label: 'Font', type: 'select', options: FONTS },
+      ],
+      mountKey: (el) => el.props.source + '|' + el.props.channel,
+      mount(el, rt) {
+        rt.votes = rt.votes || new Map();
+        rt.cleanup = window.Studio.subscribeChat(el.props.source, el.props.channel, (m) => {
+          if (!rt.running) return;
+          const v = String(m.text || '').trim().match(/^!?(\d)$/);
+          const n = String(el.props.options).split('\n').filter((s) => s.trim()).length;
+          if (v && +v[1] >= 1 && +v[1] <= Math.min(6, n)) rt.votes.set(m.name, +v[1] - 1);
+        });
+      },
+      draw(ctx, el, rt, now) {
+        const p = el.props;
+        const opts = String(p.options).split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 6);
+        if (rt.running && p.duration > 0 && now - rt.started > p.duration * 1000) { rt.running = false; rt.ended = now; }
+        if (!rt.started) { if (window.Studio.editing) placeholder(ctx, el, 'Poll: press "Start poll" in properties', true); return; }
+        const counts = opts.map(() => 0); for (const v of rt.votes.values()) if (counts[v] != null) counts[v]++;
+        const total = counts.reduce((a, b) => a + b, 0), max = Math.max(...counts);
+        rt.shown = rt.shown || []; counts.forEach((c, i) => { const target = total ? c / total : 0; rt.shown[i] = (rt.shown[i] ?? 0) + (target - (rt.shown[i] ?? 0)) * 0.12; });
+        glassCard(ctx, el.w, el.h, 24);
+        const pad = el.w * 0.05, top = el.h * 0.2, rowH = (el.h - top - el.h * 0.14) / Math.max(1, opts.length);
+        ctx.fillStyle = p.textColor; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+        ctx.font = `700 ${el.h * 0.075}px "${p.font}"`; ctx.fillText(p.question, pad, top * 0.55, el.w - pad * 2);
+        opts.forEach((o, i) => {
+          const y = top + i * rowH + rowH * 0.12, bh = rowH * 0.76, bw = el.w - pad * 2;
+          ctx.fillStyle = 'rgba(255,255,255,0.08)'; rr(ctx, pad, y, bw, bh, bh / 2.4); ctx.fill();
+          const fw = Math.max(0, bw * rt.shown[i]);
+          if (fw > 1) { ctx.save(); ctx.fillStyle = p.accent; ctx.globalAlpha *= !rt.running && counts[i] === max && total ? 0.95 : 0.55; rr(ctx, pad, y, Math.max(bh, fw), bh, bh / 2.4); ctx.fill(); ctx.restore(); }
+          ctx.fillStyle = p.textColor; ctx.font = `600 ${bh * 0.42}px "${p.font}"`; ctx.textAlign = 'left';
+          ctx.fillText(`${i + 1}  ${o}`, pad + bh * 0.4, y + bh / 2, bw * 0.7);
+          ctx.textAlign = 'right'; ctx.fillText(`${Math.round((total ? counts[i] / total : 0) * 100)}%`, pad + bw - bh * 0.4, y + bh / 2);
+        });
+        ctx.textAlign = 'left'; ctx.globalAlpha *= 0.7; ctx.font = `500 ${el.h * 0.05}px "${p.font}"`;
+        const left = rt.running && p.duration > 0 ? ` · ${Math.ceil((p.duration * 1000 - (now - rt.started)) / 1000)}s left` : '';
+        ctx.fillText(rt.running ? `Type ${opts.map((_, i) => i + 1).join(', ')} in chat to vote · ${total} vote${total === 1 ? '' : 's'}${left}` : `Poll closed · ${total} vote${total === 1 ? '' : 's'}`, pad, el.h - el.h * 0.07, el.w - pad * 2);
+      },
+    },
+
+    hype: {
+      label: 'Hype meter', size: [560, 90], cat: 'Interactive', desc: 'Fills up as chat gets busier',
+      defaults: { label: 'Hype', source: 'twitch', channel: '', full: 30, barColor: '#e5e5ea', textColor: '#ffffff', font: 'Segoe UI Variable Display' },
+      fields: [
+        { key: 'label', label: 'Label', type: 'text' }, ...chatFields,
+        { key: 'full', label: 'Messages per minute for 100%', type: 'number', min: 1, max: 1000 },
+        { key: 'barColor', label: 'Bar color', type: 'color' }, { key: 'textColor', label: 'Text color', type: 'color' },
+        { key: 'font', label: 'Font', type: 'select', options: FONTS },
+      ],
+      mountKey: (el) => el.props.source + '|' + el.props.channel,
+      mount(el, rt) { rt.times = []; rt.level = 0; rt.cleanup = window.Studio.subscribeChat(el.props.source, el.props.channel, () => rt.times.push(performance.now())); },
+      draw(ctx, el, rt, now) {
+        const p = el.props;
+        rt.times = (rt.times || []).filter((t) => now - t < 30000);
+        const target = Math.min(1, (rt.times.length * 2) / Math.max(1, p.full));
+        rt.level = (rt.level || 0) + (target - (rt.level || 0)) * 0.04;
+        const h = el.h, lvl = rt.level, maxed = lvl > 0.97;
+        glassCard(ctx, el.w, h, h / 2);
+        const pad = h * 0.18, bw = el.w - pad * 2, bh = h * 0.3, by = h - pad - bh;
+        ctx.fillStyle = 'rgba(255,255,255,0.08)'; rr(ctx, pad, by, bw, bh, bh / 2); ctx.fill();
+        if (lvl > 0.005) {
+          const g = ctx.createLinearGradient(pad, 0, pad + bw, 0);
+          g.addColorStop(0, shade(p.barColor, -70)); g.addColorStop(1, p.barColor);
+          ctx.save(); if (maxed) { ctx.shadowColor = 'rgba(255,255,255,0.6)'; ctx.shadowBlur = 8 + 6 * Math.sin(now / 120); }
+          ctx.fillStyle = g; rr(ctx, pad, by, Math.max(bh, bw * lvl), bh, bh / 2); ctx.fill(); ctx.restore();
+        }
+        ctx.fillStyle = p.textColor; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+        ctx.font = `700 ${h * 0.24}px "${p.font}"`; ctx.fillText(p.label, pad, pad + h * 0.12, bw * 0.6);
+        ctx.textAlign = 'right'; ctx.fillText(maxed ? 'MAX HYPE' : `Level ${1 + Math.min(4, Math.floor(lvl * 5))}`, pad + bw, pad + h * 0.12);
+      },
+    },
+
+    reactions: {
+      label: 'Chat reactions', size: [420, 1080], cat: 'Interactive', desc: 'A heart floats up for every chat message',
+      defaults: { source: 'twitch', channel: '', shape: 'hearts', size: 40, speed: 160, userColors: true, color: '#ff6482' },
+      fields: [...chatFields,
+        { key: 'shape', label: 'Shape', type: 'select', options: [['hearts', 'Hearts'], ['stars', 'Stars'], ['bubbles', 'Bubbles']] },
+        { key: 'size', label: 'Size', type: 'range', min: 12, max: 120 },
+        { key: 'speed', label: 'Speed', type: 'range', min: 40, max: 600 },
+        { key: 'userColors', label: "Use chatter's name color", type: 'checkbox' },
+        { key: 'color', label: 'Color', type: 'color' },
+        { key: 'test', label: 'Test reaction', type: 'button', action: (el, rt) => rt.spawn && rt.spawn({}) }],
+      mountKey: (el) => el.props.source + '|' + el.props.channel,
+      mount(el, rt) {
+        rt.parts = [];
+        rt.spawn = (m) => { if (rt.parts.length < 300) rt.parts.push({ x: 0.15 + Math.random() * 0.7, born: performance.now(), ph: Math.random() * 6.28, s: 0.7 + Math.random() * 0.6, color: m.color }); };
+        rt.cleanup = window.Studio.subscribeChat(el.props.source, el.props.channel, rt.spawn);
+      },
+      draw(ctx, el, rt, now) {
+        const p = el.props;
+        if (!rt.parts || !rt.parts.length) { if (window.Studio.editing) placeholder(ctx, el, 'Reactions float up here', true); return; }
+        rt.parts = rt.parts.filter((q) => (now - q.born) / 1000 * p.speed < el.h + p.size * 2);
+        for (const q of rt.parts) {
+          const age = (now - q.born) / 1000, y = el.h - age * p.speed * q.s, x = q.x * el.w + Math.sin(age * 2.2 + q.ph) * el.w * 0.08;
+          const life = 1 - age * p.speed * q.s / (el.h + p.size);
+          ctx.save(); ctx.globalAlpha *= Math.max(0, Math.min(1, life * 1.6, age * 5));
+          ctx.translate(x, y); const sc = (p.size * q.s) / 20; ctx.scale(sc, sc); ctx.rotate(Math.sin(age * 3 + q.ph) * 0.25);
+          const col = p.userColors && q.color ? q.color : p.color;
+          if (p.shape === 'stars') { ctx.fillStyle = col; ctx.fill(starPath); }
+          else if (p.shape === 'bubbles') { ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, 9, 0, 6.28); ctx.stroke(); ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.arc(-3, -3, 2.5, 0, 6.28); ctx.fill(); }
+          else { ctx.fillStyle = col; ctx.fill(heartPath); }
+          ctx.restore();
+        }
+      },
+    },
+
+    visualizer: {
+      label: 'Audio visualizer', size: [900, 200], cat: 'Interactive', desc: 'Bars or waves that move with your audio',
+      defaults: { style: 'bars', bars: 48, color: '#f2f2f7', color2: '#8e8e93', sensitivity: 100, mirror: true, round: true },
+      fields: [
+        { key: 'style', label: 'Style', type: 'select', options: [['bars', 'Bars'], ['wave', 'Wave'], ['circle', 'Circle']] },
+        { key: 'bars', label: 'Bars', type: 'range', min: 8, max: 128 },
+        { key: 'sensitivity', label: 'Sensitivity', type: 'range', min: 20, max: 300 },
+        { key: 'mirror', label: 'Mirror (bars grow both ways)', type: 'checkbox' },
+        { key: 'round', label: 'Rounded bars', type: 'checkbox' },
+        { key: 'color', label: 'Color', type: 'color' },
+        { key: 'color2', label: 'Fade to', type: 'color' },
+      ],
+      draw(ctx, el, rt, now) {
+        const p = el.props, an = window.Studio.analyser;
+        if (!an) return placeholder(ctx, el, 'Audio not ready');
+        const n = Math.max(8, Math.min(128, Math.round(p.bars)));
+        if (!rt.freq || rt.freq.length !== an.frequencyBinCount) { rt.freq = new Uint8Array(an.frequencyBinCount); rt.wave = new Uint8Array(an.fftSize); }
+        rt.vals = rt.vals && rt.vals.length === n ? rt.vals : new Float32Array(n);
+        const g = ctx.createLinearGradient(0, el.h, 0, 0); g.addColorStop(0, p.color2); g.addColorStop(1, p.color);
+        const gain = p.sensitivity / 100;
+        if (p.style === 'wave') {
+          an.getByteTimeDomainData(rt.wave);
+          ctx.strokeStyle = g; ctx.lineWidth = Math.max(2, el.h * 0.03); ctx.lineJoin = 'round'; ctx.beginPath();
+          for (let i = 0; i < rt.wave.length; i += 4) { const x = (i / rt.wave.length) * el.w, y = el.h / 2 + ((rt.wave[i] - 128) / 128) * (el.h / 2) * gain; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+          ctx.stroke(); return;
+        }
+        an.getByteFrequencyData(rt.freq);
+        // log-spaced bins so bass and treble both get room
+        const lo = 2, hi = rt.freq.length * 0.7;
+        for (let i = 0; i < n; i++) {
+          const a = Math.floor(lo * Math.pow(hi / lo, i / n)), b = Math.max(a + 1, Math.floor(lo * Math.pow(hi / lo, (i + 1) / n)));
+          let m = 0; for (let j = a; j < b; j++) m = Math.max(m, rt.freq[j]);
+          const v = Math.min(1, (m / 255) * gain);
+          rt.vals[i] = v > rt.vals[i] ? v : rt.vals[i] * 0.88 + v * 0.12;
+        }
+        ctx.fillStyle = g;
+        if (p.style === 'circle') {
+          const cx = el.w / 2, cy = el.h / 2, r0 = Math.min(el.w, el.h) * 0.22, rMax = Math.min(el.w, el.h) * 0.48 - r0;
+          const bw = Math.max(2, (2 * Math.PI * r0) / n * 0.6);
+          for (let i = 0; i < n; i++) {
+            const ang = (i / n) * Math.PI * 2 - Math.PI / 2, len = 3 + rt.vals[i] * rMax;
+            ctx.save(); ctx.translate(cx, cy); ctx.rotate(ang); rr(ctx, r0, -bw / 2, len, bw, p.round ? bw / 2 : 0); ctx.fill(); ctx.restore();
+          }
+          return;
+        }
+        const slot = el.w / n, bw = Math.max(1, slot * 0.62);
+        for (let i = 0; i < n; i++) {
+          const bh = Math.max(3, rt.vals[i] * el.h * (p.mirror ? 1 : 0.98));
+          const x = i * slot + (slot - bw) / 2, y = p.mirror ? (el.h - bh) / 2 : el.h - bh;
+          rr(ctx, x, y, bw, bh, p.round ? bw / 2 : 0); ctx.fill();
+        }
+      },
+    },
+  });
+
   const DESC = {
     display: 'Capture a monitor or app window', camera: 'Webcam with crop, border and green screen',
     image: 'Logos, frames, PNG overlays and GIFs', text: 'Titles and labels with live variables',
@@ -641,6 +1157,6 @@
     ticker: 'Scrolling news-style banner', shape: 'Panels, frames and gradient blocks',
     particles: 'Snow, sparkles and floating effects', color: 'Animated gradient backdrop',
   };
-  for (const [k, t] of Object.entries(TYPES)) { t.icon = k; t.desc = DESC[k]; } // icon names live in icons.js
+  for (const [k, t] of Object.entries(TYPES)) { t.icon = k; t.desc = t.desc || DESC[k]; } // icon names live in icons.js
   window.ElementTypes = TYPES;
 })();

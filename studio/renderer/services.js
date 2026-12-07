@@ -112,4 +112,51 @@
       o.connect(g).connect(out); o.start(t + i * 0.09); o.stop(t + i * 0.09 + 0.7);
     });
   };
+
+  // ---------- custom sounds (alerts etc.), mixed into the stream ----------
+  const soundCache = new Map(); // dataUrl -> Promise<AudioBuffer>
+  function decodeDataUrl(dataUrl) {
+    if (!soundCache.has(dataUrl)) {
+      const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      soundCache.set(dataUrl, Studio.audioCtx.decodeAudioData(bytes.buffer));
+    }
+    return soundCache.get(dataUrl);
+  }
+  /** Plays a data-URL sound for you and your viewers. volume 0..100 */
+  Studio.playSound = async function (dataUrl, volume = 80) {
+    const ctx = Studio.audioCtx; if (!ctx || !dataUrl) return;
+    try {
+      const buf = await decodeDataUrl(dataUrl);
+      const src = ctx.createBufferSource(); src.buffer = buf;
+      const g = ctx.createGain(); g.gain.value = Math.max(0, volume) / 100;
+      src.connect(g); g.connect(ctx.destination); if (Studio.audioOut) g.connect(Studio.audioOut);
+      src.start();
+    } catch (e) { console.warn('sound failed', e); }
+  };
+
+  // ---------- one chat feed, shared by any element that reacts to chat ----------
+  const DEMO = [['nightowl', '#fdba74', 'lets gooo'], ['pixelqueen', '#7dd3fc', 'first time here, love the overlay'], ['bobbytables', '#bef264', '1'],
+    ['mod_mira', '#fcd34d', 'remember to follow!'], ['zeal', '#f9a8d4', '2'], ['kappa_kid', '#a5b4fc', 'HYPE'], ['lunar', '#99f6e4', '1'], ['grumpy', '#fda4af', 'gg']];
+  /** source: 'twitch' | 'hub' | 'demo'. Returns an unsubscribe function. msg = { name, color, text } */
+  Studio.subscribeChat = function (source, channel, fn) {
+    if (source === 'twitch' && channel) return Studio.twitchChat(String(channel).toLowerCase().replace(/^#/, ''), fn);
+    if (source === 'hub') return Studio.hubLink.on('chat', fn);
+    if (source === 'demo') {
+      let i = Math.floor(Math.random() * DEMO.length);
+      const t = setInterval(() => { const d = DEMO[i++ % DEMO.length]; fn({ name: d[0], color: d[1], text: d[2] }); }, 1700);
+      return () => clearInterval(t);
+    }
+    return () => {};
+  };
+
+  // ---------- browser-source frames from the main process ----------
+  const browserSinks = new Map(); // id -> (frame) => void
+  Studio.onBrowserFrame = (id, fn) => { browserSinks.set(id, fn); return () => browserSinks.delete(id); };
+  if (window.studioApi) {
+    window.studioApi.on('browser:frame', (f) => { const fn = browserSinks.get(f.id); if (fn) fn(f); });
+    window.studioApi.on('browser:error', (f) => { const fn = browserSinks.get(f.id); if (fn) fn({ error: f.error }); });
+  }
 })();

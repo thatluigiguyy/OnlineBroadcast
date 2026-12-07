@@ -107,6 +107,7 @@
 
   let saveTimer;
   const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => studioApi.save(data), 400); };
+  S.save = save;
   const scene = () => data.scenes.find((s) => s.id === data.activeSceneId);
   let selectedId = null;
   const selected = () => scene().elements.find((e) => e.id === selectedId);
@@ -587,6 +588,37 @@
           sel.append(h('option', { value: d.deviceId, selected: d.deviceId === p.deviceId }, d.label || `Camera ${i + 1}`))));
         return wrap(sel);
       }
+      case 'file': {
+        const has = !!p[f.key];
+        const name = (f.nameKey && p[f.nameKey]) || (has ? 'Custom file' : 'None');
+        const ico = f.kind === 'audio' ? 'speaker' : f.kind === 'video' ? 'video' : 'image';
+        return wrap(h('div', { class: 'file-row' },
+          f.kind === 'image' && has ? h('img', { class: 'file-thumb', src: p[f.key] }) : h('span', { class: 'file-ico' }, I(ico, 16)),
+          h('span', { class: 'file-name', title: name }, name),
+          h('button', { class: 'btn sm', onclick: async () => {
+            const r = await studioApi.pickFile(f.kind);
+            if (!r) return;
+            if (r.error) return toast(r.error, 4000);
+            p[f.key] = f.kind === 'video' ? r.url : r.dataUrl;
+            if (f.nameKey) p[f.nameKey] = r.name;
+            changed(f.key); renderProps();
+          } }, has ? 'Replace' : 'Choose…'),
+          f.kind === 'audio' && has ? h('button', { class: 'btn sm icon-only', title: 'Play sound', onclick: () => S.playSound(p[f.key], p.soundVolume ?? 80) }, I('play', 12)) : null,
+          has ? h('button', { class: 'btn sm icon-only', title: 'Remove', onclick: () => { p[f.key] = ''; if (f.nameKey) p[f.nameKey] = ''; changed(f.key); renderProps(); } }, I('close', 12)) : null));
+      }
+      case 'images': {
+        const list = Array.isArray(p[f.key]) ? p[f.key] : (p[f.key] = []);
+        return wrap(h('div', { class: 'images-field' },
+          h('div', { class: 'thumb-grid' }, list.map((im, i) => h('div', { class: 'thumb-cell', title: im.name },
+            h('img', { src: im.dataUrl }),
+            h('button', { class: 'thumb-x', title: 'Remove', onclick: () => { list.splice(i, 1); changed(f.key); renderProps(); } }, I('close', 10))))),
+          h('button', { class: 'btn sm', onclick: async () => {
+            const picked = await studioApi.pickFile('image', true);
+            if (!picked) return;
+            for (const r of picked) { if (r.error) toast(r.error, 4000); else list.push({ name: r.name, dataUrl: r.dataUrl }); }
+            changed(f.key); renderProps();
+          } }, I('plus', 12), list.length ? 'Add more images' : 'Add images')));
+      }
       case 'image': return wrap(h('div', { style: 'display:flex;gap:10px;align-items:center' },
         p.src ? h('img', { src: p.src, style: 'width:52px;height:52px;object-fit:contain;background:#0c0c10;border:1px solid var(--line-2);border-radius:8px' }) : null,
         h('button', { class: 'btn', onclick: async () => { const src = await studioApi.pickImage(); if (src) { set(src); renderProps(); } } }, I('folder', 15), p.src ? 'Replace image' : 'Choose image')));
@@ -604,6 +636,9 @@
   const mixDest = actx.createMediaStreamDestination();
   const master = actx.createGain(); master.connect(mixDest);
   S.audioOut = master;
+  // everything on stream (mic, desktop, media, alert sounds) also feeds the audio visualizer
+  const mixAnalyser = actx.createAnalyser(); mixAnalyser.fftSize = 2048; mixAnalyser.smoothingTimeConstant = 0.75;
+  master.connect(mixAnalyser); S.analyser = mixAnalyser;
   document.addEventListener('pointerdown', () => actx.state === 'suspended' && actx.resume(), { once: false });
 
   const channels = {}; // name -> { gain, analyser, stream, source }
@@ -980,5 +1015,5 @@
       if (data.settings.encoder === 'libx264' && e.encoders[0].id !== 'libx264' && !data.settings._encoderChosen) { data.settings.encoder = e.encoders[0].id; data.settings._encoderChosen = true; save(); }
     }
   });
-  window.__studio = { data, rts, render }; // debugging hook
+  window.__studio = { data, rts, render, syncMounts, switchScene, makeElement: el, select }; // debugging / self-test hook
 })();

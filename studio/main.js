@@ -225,6 +225,80 @@ ipcMain.handle('shell:open', (_e, p) => {
   return shell.openPath(p);
 });
 
+// ---------- file pickers for element media ----------
+const MIME = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac',
+};
+const PICK = {
+  image: { name: 'Images & GIFs', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'], max: 25 },
+  audio: { name: 'Sounds', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac'], max: 15 },
+  video: { name: 'Videos', extensions: ['mp4', 'webm', 'mov', 'mkv', 'm4v'] },
+};
+// image/audio come back as data URLs (saved inside the scene); videos as a file path (too big to embed)
+ipcMain.handle('dialog:file', async (_e, kind, multi) => {
+  const spec = PICK[kind];
+  if (!spec) return null;
+  const r = await dialog.showOpenDialog(win, { properties: multi ? ['openFile', 'multiSelections'] : ['openFile'], filters: [{ name: spec.name, extensions: spec.extensions }] });
+  if (r.canceled || !r.filePaths.length) return null;
+  const out = [];
+  for (const file of r.filePaths) {
+    const name = path.basename(file);
+    if (kind === 'video') { out.push({ name, path: file, url: require('url').pathToFileURL(file).href }); continue; }
+    const size = fs.statSync(file).size;
+    if (size > spec.max * 1024 * 1024) { out.push({ name, error: `${name} is over ${spec.max} MB` }); continue; }
+    const ext = path.extname(file).slice(1).toLowerCase();
+    out.push({ name, dataUrl: `data:${MIME[ext] || 'application/octet-stream'};base64,` + fs.readFileSync(file).toString('base64') });
+  }
+  return multi ? out : out[0];
+});
+
+// ---------- QR codes ----------
+ipcMain.handle('qr:make', async (_e, text, opts = {}) => {
+  const QRCode = require('qrcode');
+  return QRCode.toDataURL(String(text || ' ').slice(0, 1000), {
+    margin: 1, width: 1024, errorCorrectionLevel: 'M',
+    color: { dark: opts.dark || '#000000ff', light: opts.light || '#ffffffff' },
+  });
+});
+
+// ---------- browser sources (off-screen web pages drawn into the canvas) ----------
+const browsers = new Map(); // id -> { win, last }
+ipcMain.handle('browser:open', (_e, id, opts) => {
+  closeBrowser(id);
+  let url = String(opts.url || '').trim();
+  if (!/^https?:\/\//i.test(url)) return { error: 'Enter a web address starting with http:// or https://' };
+  const w = Math.max(64, Math.min(1920, Math.round(opts.width || 800)));
+  const h = Math.max(64, Math.min(1080, Math.round(opts.height || 600)));
+  const fps = Math.max(1, Math.min(30, opts.fps || 30));
+  const bw = new BrowserWindow({
+    show: false, width: w, height: h, frame: false, transparent: true, backgroundColor: '#00000000',
+    webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, partition: 'browser-sources' },
+  });
+  bw.webContents.setAudioMuted(!opts.audio);
+  bw.webContents.setFrameRate(fps);
+  bw.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const entry = { win: bw, last: 0, minGap: 1000 / fps };
+  browsers.set(id, entry);
+  bw.webContents.on('paint', (_ev, _dirty, image) => {
+    const now = Date.now();
+    if (now - entry.last < entry.minGap || !win || win.isDestroyed()) return;
+    entry.last = now;
+    const size = image.getSize();
+    win.webContents.send('browser:frame', { id, w: size.width, h: size.height, data: image.toBitmap() });
+  });
+  bw.webContents.on('did-finish-load', () => { if (opts.css) bw.webContents.insertCSS(String(opts.css)).catch(() => {}); });
+  bw.webContents.on('did-fail-load', (_ev, code, desc) => { if (code !== -3 && win && !win.isDestroyed()) win.webContents.send('browser:error', { id, error: desc }); });
+  bw.loadURL(url).catch(() => {});
+  return { ok: true };
+});
+function closeBrowser(id) {
+  const b = browsers.get(id);
+  if (b) { browsers.delete(id); try { b.win.destroy(); } catch {} }
+}
+ipcMain.handle('browser:close', (_e, id) => closeBrowser(id));
+ipcMain.handle('browser:reload', (_e, id) => { const b = browsers.get(id); if (b) b.win.webContents.reloadIgnoringCache(); });
+
 // ---------- window ----------
 function createWindow() {
   win = new BrowserWindow({
@@ -261,6 +335,51 @@ async function runSelfTest() {
   const js = (code) => win.webContents.executeJavaScript(code);
   const out = path.join(SELFTEST, 'rec');
   fs.writeFileSync(path.join(SELFTEST, 'screenshot0.png'), (await win.webContents.capturePage()).toPNG());
+  // optional element test: OB_SELFTEST_ELEMENTS=<folder with alert.gif, ding.wav, clip.mp4, s1.png, s2.png>
+  if (process.env.OB_SELFTEST_ELEMENTS) {
+    const a = process.env.OB_SELFTEST_ELEMENTS;
+    const du = (f, mime) => `data:${mime};base64,` + fs.readFileSync(path.join(a, f)).toString('base64');
+    const assets = {
+      gif: du('alert.gif', 'image/gif'), wav: du('ding.wav', 'audio/wav'),
+      mp4: require('url').pathToFileURL(path.join(a, 'clip.mp4')).href,
+      s1: du('s1.png', 'image/png'), s2: du('s2.png', 'image/png'),
+    };
+    await js(`(() => {
+      const S = window.__studio, A = ${JSON.stringify(assets)}, mk = S.makeElement;
+      const els = [
+        mk('video', 0, 0, 640, 360, { src: A.mp4, name: 'clip.mp4' }),
+        mk('slideshow', 640, 0, 640, 360, { images: [{ name: 's1', dataUrl: A.s1 }, { name: 's2', dataUrl: A.s2 }], interval: 2 }),
+        mk('browser', 1280, 0, 640, 360, { url: 'http://localhost:8080/', fps: 10 }),
+        mk('lowerthird', 40, 390, 820, 130, { mode: 'always', title: 'ThatLuigiGuyy', subtitle: 'Live every weekday' }),
+        mk('social', 900, 390, 620, 90),
+        mk('rotating', 900, 490, 680, 80, { size: 40 }),
+        mk('qr', 1620, 390, 260, 310),
+        mk('alerts', 40, 540, 820, 140, { media: A.gif, mediaName: 'alert.gif', customSound: A.wav, soundName: 'ding.wav', duration: 30 }),
+        mk('follower', 900, 590, 520, 100, { last: 'TestViewer' }),
+        mk('poll', 40, 700, 620, 340, { source: 'demo' }),
+        mk('hype', 700, 710, 560, 90, { source: 'demo', full: 4 }),
+        mk('visualizer', 700, 830, 560, 200),
+        mk('reactions', 1300, 710, 300, 360, { source: 'demo', speed: 220 }),
+      ];
+      S.data.scenes.push({ id: 'eltest', name: 'Element test', elements: els });
+      S.syncMounts(); S.switchScene('eltest');
+    })()`);
+    await wait(2500);
+    await js(`(() => { const S = window.__studio; for (const e of S.data.scenes.find(s => s.id === 'eltest').elements) {
+      const rt = S.rts.get(e.id); if (!rt) continue;
+      if (e.type === 'poll') { rt.votes = new Map(); rt.running = true; rt.started = performance.now(); }
+      if (e.type === 'alerts') rt.enqueue({ user: 'TestViewer' });
+      if (e.type === 'reactions') for (let i = 0; i < 8; i++) rt.spawn({ color: ['#fdba74', '#7dd3fc', '#bef264', '#f9a8d4'][i % 4] });
+    } })()`);
+    await wait(7000);
+    const shot = await js(`document.getElementById('program').toDataURL('image/png')`);
+    fs.writeFileSync(path.join(SELFTEST, 'elements-output.png'), Buffer.from(shot.split(',')[1], 'base64'));
+    logs.push('elements: ' + JSON.stringify(await js(`(() => { const S = window.__studio; return S.data.scenes.find(s => s.id === 'eltest').elements.map(e => {
+      const rt = S.rts.get(e.id) || {}; return { type: e.type, error: rt.error || null, ready: !!(rt.ready || rt.video?.videoWidth || rt.img?.naturalWidth || (rt.imgs && rt.imgs.length) || rt.parts || rt.votes || rt.times || e.type) };
+    }); })()`)));
+    // leave the test scene out of the saved profile
+    await js(`(() => { const S = window.__studio; S.switchScene(S.data.scenes[0].id); S.data.scenes = S.data.scenes.filter(s => s.id !== 'eltest'); S.syncMounts(); })()`);
+  }
   // optional sign-in test: OB_SELFTEST_LOGIN="http://server|username|password"
   if (process.env.OB_SELFTEST_LOGIN) {
     const [srv, user, pass] = process.env.OB_SELFTEST_LOGIN.split('|');
