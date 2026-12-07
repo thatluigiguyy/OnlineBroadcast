@@ -1,0 +1,287 @@
+// OnlineBroadcast Studio - main process
+// Owns: window, screen-source listing, settings storage (stream keys encrypted
+// with the OS keychain via safeStorage) and the FFmpeg encoder/multistream process.
+const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { spawn, execFile } = require('child_process');
+
+let win;
+let ffmpeg = null;
+let streamStartedAt = 0;
+
+app.setName('OnlineBroadcast Studio');
+const dataFile = () => path.join(app.getPath('userData'), 'studio.json');
+
+// Carry settings over from the app's previous name (keys stay readable: same OS user, same safeStorage).
+function migrateOldProfile() {
+  try {
+    if (fs.existsSync(dataFile())) return;
+    for (const old of ['glow-studio', 'onlinebroadcast-studio']) {
+      const f = path.join(app.getPath('appData'), old, 'studio.json');
+      if (fs.existsSync(f) && f !== dataFile()) {
+        fs.mkdirSync(path.dirname(dataFile()), { recursive: true });
+        fs.copyFileSync(f, dataFile());
+        return;
+      }
+    }
+  } catch {}
+}
+
+// ---------- FFmpeg discovery ----------
+function findFfmpeg() {
+  const candidates = [];
+  if (process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH);
+  candidates.push(path.join(__dirname, 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'));
+  for (const c of candidates) if (fs.existsSync(c)) return c;
+  return 'ffmpeg'; // rely on PATH
+}
+const FFMPEG = findFfmpeg();
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+function testEncoder(name) {
+  return new Promise((resolve) => {
+    execFile(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=256x256:d=0.1',
+      '-frames:v', '2', '-c:v', name, '-f', 'null', '-'], { timeout: 8000, windowsHide: true },
+      (err) => resolve(!err));
+  });
+}
+
+let encoderCache = null;
+async function detectEncoders() {
+  if (encoderCache) return encoderCache;
+  const list = [
+    { id: 'h264_nvenc', label: 'NVIDIA NVENC (GPU)' },
+    { id: 'h264_amf', label: 'AMD AMF (GPU)' },
+    { id: 'h264_qsv', label: 'Intel Quick Sync (GPU)' },
+    { id: 'libx264', label: 'x264 (CPU)' },
+  ];
+  const ok = [];
+  for (const e of list) if (await testEncoder(e.id)) ok.push(e);
+  encoderCache = { ffmpeg: FFMPEG, encoders: ok, found: ok.length > 0 };
+  return encoderCache;
+}
+
+// ---------- storage ----------
+function readData() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
+    // decrypt stream keys
+    for (const d of raw.destinations || []) {
+      if (d.keyEnc && safeStorage.isEncryptionAvailable()) {
+        try { d.key = safeStorage.decryptString(Buffer.from(d.keyEnc, 'base64')); } catch { d.key = ''; }
+      }
+      delete d.keyEnc;
+    }
+    return raw;
+  } catch { return null; }
+}
+
+function writeData(data) {
+  const copy = JSON.parse(JSON.stringify(data));
+  for (const d of copy.destinations || []) {
+    if (d.key && safeStorage.isEncryptionAvailable()) {
+      d.keyEnc = safeStorage.encryptString(d.key).toString('base64');
+      delete d.key;
+    }
+  }
+  fs.mkdirSync(path.dirname(dataFile()), { recursive: true });
+  fs.writeFileSync(dataFile(), JSON.stringify(copy, null, 2));
+  return true;
+}
+
+// ---------- streaming ----------
+function teeEscape(s) {
+  // escape characters that are special inside the tee muxer spec
+  return s.replace(/\\/g, '/').replace(/([|\[\]])/g, '\\$1');
+}
+
+function buildOutputs(cfg) {
+  const outs = [];
+  for (const d of cfg.destinations) {
+    let url = d.server.trim();
+    if (!url) continue;
+    if (d.key) url = url.replace(/\/+$/, '') + '/' + d.key.trim();
+    outs.push({ name: d.name, spec: `[f=flv:onfail=ignore]${teeEscape(url)}` });
+  }
+  if (cfg.record && cfg.recordPath) {
+    fs.mkdirSync(cfg.recordPath, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const file = path.join(cfg.recordPath, `broadcast-${stamp}.mkv`);
+    outs.push({ name: 'Recording', spec: `[f=matroska:onfail=ignore]${teeEscape(file)}`, file });
+  }
+  return outs;
+}
+
+function encoderArgs(cfg) {
+  const fps = cfg.fps;
+  const kbps = cfg.bitrate;
+  const gop = String(fps * 2); // 2 second keyframes (Twitch / TikTok / YouTube requirement)
+  const common = ['-b:v', `${kbps}k`, '-maxrate', `${kbps}k`, '-bufsize', `${kbps * 2}k`, '-g', gop, '-keyint_min', gop];
+  switch (cfg.encoder) {
+    case 'h264_nvenc': return ['-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'll', '-rc', 'cbr', '-bf', '2', ...common];
+    case 'h264_amf': return ['-c:v', 'h264_amf', '-usage', 'lowlatency', '-quality', 'balanced', '-rc', 'cbr', ...common];
+    case 'h264_qsv': return ['-c:v', 'h264_qsv', '-preset', 'veryfast', ...common];
+    default: return ['-c:v', 'libx264', '-preset', cfg.x264Preset || 'veryfast', '-tune', 'zerolatency', '-x264-params', 'nal-hrd=cbr', ...common];
+  }
+}
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+ipcMain.handle('stream:start', async (_e, cfg) => {
+  if (ffmpeg) return { ok: false, error: 'Already live' };
+  const outputs = buildOutputs(cfg);
+  if (!outputs.length) return { ok: false, error: 'No destinations enabled. Add a stream key or turn on recording.' };
+
+  const args = [
+    '-hide_banner', '-loglevel', 'warning', '-stats',
+    '-fflags', '+genpts+nobuffer', '-analyzeduration', '1000000', '-probesize', '1000000',
+    '-i', 'pipe:0',
+    '-map', '0:v:0', '-map', '0:a:0?',
+    ...encoderArgs(cfg),
+    '-pix_fmt', 'yuv420p', '-r', String(cfg.fps), '-vf', `scale=${cfg.width}:${cfg.height}`,
+    '-c:a', 'aac', '-b:a', `${cfg.audioBitrate || 160}k`, '-ar', '48000', '-ac', '2',
+    '-flags', '+global_header',
+    '-f', 'tee', outputs.map((o) => o.spec).join('|'),
+  ];
+
+  try {
+    ffmpeg = spawn(FFMPEG, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+  } catch (err) {
+    return { ok: false, error: 'Could not start FFmpeg: ' + err.message };
+  }
+  streamStartedAt = Date.now();
+  const proc = ffmpeg;
+
+  proc.stdin.on('error', () => {}); // EPIPE when ffmpeg exits first
+  let buf = '';
+  proc.stderr.on('data', (chunk) => {
+    buf += chunk.toString();
+    const parts = buf.split(/\r|\n/);
+    buf = parts.pop();
+    for (const line of parts) {
+      if (!line.trim()) continue;
+      const m = line.match(/fps=\s*([\d.]+).*?bitrate=\s*([\d.]+|N\/A).*?speed=\s*([\d.]+|N\/A)/);
+      if (m) send('stream:stats', { fps: +m[1], bitrate: m[2] === 'N/A' ? 0 : +m[2], speed: m[3] === 'N/A' ? 0 : +m[3], uptime: Date.now() - streamStartedAt });
+      else send('stream:log', line.trim());
+    }
+  });
+  proc.on('error', (err) => { send('stream:log', 'FFmpeg error: ' + err.message); });
+  proc.on('exit', (code) => {
+    if (ffmpeg === proc) ffmpeg = null;
+    send('stream:ended', { code });
+  });
+
+  return { ok: true, outputs: outputs.map((o) => o.name), args: args.map((a) => a.replace(/\/[^/|\]]{12,}(?=$|\|)/g, '/••••')) };
+});
+
+ipcMain.on('stream:chunk', (_e, data) => {
+  if (ffmpeg && ffmpeg.stdin.writable) ffmpeg.stdin.write(Buffer.from(data));
+});
+
+ipcMain.handle('stream:stop', async () => {
+  if (!ffmpeg) return { ok: true };
+  const proc = ffmpeg;
+  try { proc.stdin.end(); } catch {}
+  // give ffmpeg time to flush the recording, then force-kill
+  setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} }, 4000);
+  return { ok: true };
+});
+
+// ---------- misc IPC ----------
+ipcMain.handle('sources:list', async () => {
+  const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 240, height: 135 } });
+  return sources.map((s) => ({ id: s.id, name: s.name, thumb: s.thumbnail.toDataURL(), isScreen: s.id.startsWith('screen') }));
+});
+ipcMain.handle('encoders:detect', () => detectEncoders());
+ipcMain.handle('data:load', () => readData());
+ipcMain.handle('data:save', (_e, data) => writeData(data));
+ipcMain.handle('dialog:image', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const file = r.filePaths[0];
+  const ext = path.extname(file).slice(1).toLowerCase();
+  const mime = ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+  return `data:${mime};base64,` + fs.readFileSync(file).toString('base64');
+});
+ipcMain.handle('dialog:folder', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle('app:paths', () => ({ videos: path.join(app.getPath('videos'), 'OnlineBroadcast') }));
+ipcMain.handle('shell:open', (_e, p) => {
+  if (/^https?:\/\//.test(p)) return shell.openExternal(p);
+  return shell.openPath(p);
+});
+
+// ---------- window ----------
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1500, height: 920, minWidth: 1100, minHeight: 700,
+    backgroundColor: '#0e0e13', title: 'OnlineBroadcast Studio', autoHideMenuBar: true, show: !SELFTEST,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false,
+      backgroundThrottling: false, // keep compositing at full fps while minimised
+    },
+  });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.on('close', (e) => {
+    if (ffmpeg) {
+      const choice = dialog.showMessageBoxSync(win, { type: 'warning', buttons: ['Stop stream & quit', 'Cancel'], defaultId: 1, message: 'You are live. Quit anyway?' });
+      if (choice === 1) e.preventDefault();
+      else { try { ffmpeg.stdin.end(); ffmpeg.kill(); } catch {} }
+    }
+  });
+}
+
+// ---------- self-test (OB_SELFTEST=<folder>) ----------
+// Starts hidden with a throwaway profile, records 6s of program output to <folder>, reports, quits.
+const SELFTEST = process.env.OB_SELFTEST;
+if (SELFTEST) app.setPath('userData', path.join(SELFTEST, 'profile'));
+
+async function runSelfTest() {
+  const logs = [];
+  win.webContents.on('console-message', (e) => logs.push(`[console] ${e.message}`));
+  ipcMain.on('selftest:log', (_e, l) => logs.push(l));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await new Promise((r) => win.webContents.once('did-finish-load', r));
+  await wait(4000);
+  const js = (code) => win.webContents.executeJavaScript(code);
+  const out = path.join(SELFTEST, 'rec');
+  fs.writeFileSync(path.join(SELFTEST, 'screenshot0.png'), (await win.webContents.capturePage()).toPNG());
+  // countdown test: 3-second timer on scene 1, mic muted → expect switch to Live + mic unmuted after going live
+  await js(`(() => { const d = window.__studio.data; d.settings.micMuted = true; const t = d.scenes[0].elements.find(e => e.type === 'timer'); t.props.minutes = 0.05; })()`);
+  await js(`(() => { const s = window.__studio.data.settings; s.record = true; s.recordPath = ${JSON.stringify(out)}; s.encoder = 'libx264'; window.__studio.data.destinations.forEach(d => d.enabled = false); document.getElementById('btnGoLive').click(); })()`);
+  await wait(7000);
+  const state = await js(`({ activeScene: window.__studio.data.scenes.find(s => s.id === window.__studio.data.activeSceneId).name, micMuted: window.__studio.data.settings.micMuted, badge: document.getElementById('liveBadge').textContent, fps: document.getElementById('statFps').textContent, kbps: document.getElementById('statKbps').textContent, scenes: window.__studio.data.scenes.length, log: document.getElementById('log').innerText })`);
+  await js(`document.getElementById('btnGoLive').click()`);
+  await wait(5000);
+  const files = fs.existsSync(out) ? fs.readdirSync(out).map((f) => ({ f, size: fs.statSync(path.join(out, f)).size })) : [];
+  fs.writeFileSync(path.join(SELFTEST, 'screenshot.png'), (await win.webContents.capturePage()).toPNG());
+  // editor check: switch to scene 2, select the alerts element, fire a test alert
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '2' }))`);
+  await wait(800);
+  await js(`document.getElementById('addElement').click()`);
+  await wait(400);
+  fs.writeFileSync(path.join(SELFTEST, 'screenshot-add.png'), (await win.webContents.capturePage()).toPNG());
+  await js(`document.getElementById('modal').classList.add('hidden')`);
+  await js(`(() => { const items = [...document.querySelectorAll('#layers li')]; const a = items.find(li => li.textContent.includes('Alerts')); a && a.click(); const b = [...document.querySelectorAll('#props button')].find(b => b.textContent.includes('test alert')); b && b.click(); })()`);
+  await wait(1500);
+  fs.writeFileSync(path.join(SELFTEST, 'screenshot2.png'), (await win.webContents.capturePage()).toPNG());
+  fs.writeFileSync(path.join(SELFTEST, 'report.json'), JSON.stringify({ state, files, logs }, null, 2));
+  app.exit(0);
+}
+
+app.whenReady().then(() => {
+  // Allow camera / microphone / screen capture for our own window only.
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => {
+    cb(['media', 'display-capture', 'clipboard-sanitized-write'].includes(permission));
+  });
+  if (!SELFTEST) migrateOldProfile();
+  createWindow();
+  if (SELFTEST) runSelfTest().catch((e) => { console.error(e); app.exit(1); });
+});
+app.on('window-all-closed', () => app.quit());

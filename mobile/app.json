@@ -1,0 +1,40 @@
+{
+  "expo": {
+    "name": "OnlineBroadcast",
+    "slug": "onlinebroadcast",
+    "scheme": "onlinebroadcast",
+    "version": "0.1.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0e0e13",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.onlinebroadcast.viewer",
+      "infoPlist": {
+        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true, "NSAllowsArbitraryLoads": true },
+        "UIBackgroundModes": ["audio"]
+      }
+    },
+    "android": {
+      "package": "app.onlinebroadcast.viewer",
+      "adaptiveIcon": {
+        "backgroundColor": "#0e0e13",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "hubServer": "http://192.168.1.10:8080"
+    },
+    "plugins": [
+      ["expo-video", { "supportsBackgroundPlayback": true, "supportsPictureInPicture": true }],
+      "expo-secure-store",
+      ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }]
+    ]
+  }
+}

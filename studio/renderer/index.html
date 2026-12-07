@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; connect-src 'self' ws: wss: http: https:;" />
+  <title>OnlineBroadcast Studio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <defs>
+          <linearGradient id="gm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fdfdfe"/><stop offset=".5" stop-color="#e2e2e7"/><stop offset="1" stop-color="#b8b8bf"/></linearGradient>
+          <linearGradient id="gs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+        </defs>
+        <rect x="2" y="2" width="28" height="28" rx="9" fill="url(#gm)"/>
+        <rect x="3" y="3" width="26" height="12" rx="8" fill="url(#gs)" opacity=".6"/>
+        <circle cx="16" cy="16" r="2.4" fill="#1c1c1e"/>
+        <path d="M11.6 11.6a6.2 6.2 0 0 0 0 8.8 M20.4 11.6a6.2 6.2 0 0 1 0 8.8 M8.6 8.6a10.4 10.4 0 0 0 0 14.8 M23.4 8.6a10.4 10.4 0 0 1 0 14.8" fill="none" stroke="#1c1c1e" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <span class="wordmark">OnlineBroadcast <b>Studio</b></span>
+    </div>
+    <div class="divider"></div>
+    <div class="crumb"><span data-icon="scenes" data-size="15"></span><span id="sceneTitle"></span></div>
+    <div class="spacer"></div>
+    <div class="stats">
+      <span class="status-chip" id="liveBadge"><i></i><span>Offline</span></span>
+      <span class="stat"><small>Uptime</small><b id="statUptime">00:00</b></span>
+      <span class="stat"><small>FPS</small><b id="statFps">–</b></span>
+      <span class="stat"><small>Bitrate</small><b id="statKbps">–</b></span>
+    </div>
+    <div class="divider"></div>
+    <label class="switch" title="Also save a recording to disk">
+      <input type="checkbox" id="recordToggle" /><span class="track"><span class="knob"></span></span><span class="switch-label">Record</span>
+    </label>
+    <button class="btn ghost icon-only" id="btnSettings" title="Settings" data-icon="sliders" data-size="17"></button>
+    <button class="btn live" id="btnGoLive"><span data-icon="broadcast" data-size="17"></span><span class="lbl">Go Live</span></button>
+  </header>
+
+  <main class="layout">
+    <aside class="col left">
+      <section class="panel grow">
+        <div class="panel-head"><h3><span data-icon="scenes" data-size="14"></span>Scenes</h3><button class="icon-btn" id="addScene" title="New scene" data-icon="plus"></button></div>
+        <ul class="list" id="scenes"></ul>
+      </section>
+      <section class="panel grow2">
+        <div class="panel-head"><h3><span data-icon="layers" data-size="14"></span>Elements</h3><button class="icon-btn accent" id="addElement" title="Add element" data-icon="plus"></button></div>
+        <ul class="list" id="layers"></ul>
+      </section>
+    </aside>
+
+    <section class="col stage">
+      <div class="stage-bar">
+        <span class="program-tag"><i></i>Program</span>
+        <span class="chip" id="canvasInfo"></span>
+        <div class="spacer"></div>
+        <span class="hint">Drag to move · Shift keeps aspect · Alt disables snap · 1–9 switch scenes</span>
+      </div>
+      <div class="canvas-wrap" id="canvasWrap">
+        <div class="canvas-box" id="canvasBox">
+          <canvas id="program"></canvas>
+          <canvas id="overlay"></canvas>
+        </div>
+      </div>
+      <div class="dock">
+        <section class="panel">
+          <div class="panel-head"><h3><span data-icon="speaker" data-size="14"></span>Audio mixer</h3></div>
+          <div id="mixer" class="mixer"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h3><span data-icon="send" data-size="14"></span>Destinations</h3><button class="link" id="editDests">Manage</button></div>
+          <div id="destQuick" class="dest-quick"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h3><span data-icon="log" data-size="14"></span>Activity</h3><button class="link" id="clearLog">Clear</button></div>
+          <div id="log" class="log"></div>
+        </section>
+      </div>
+    </section>
+
+    <aside class="col right">
+      <section class="panel grow">
+        <div class="panel-head"><h3><span data-icon="edit" data-size="14"></span>Properties</h3></div>
+        <div id="props" class="props"></div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="modal" class="modal hidden"><div class="modal-card" id="modalCard"></div></div>
+  <div id="toast" class="toast"></div>
+
+  <script src="icons.js"></script>
+  <script src="elements.js"></script>
+  <script src="services.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
