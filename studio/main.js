@@ -73,6 +73,11 @@ function readData() {
       }
       delete d.keyEnc;
     }
+    // decrypt the OnlineBroadcast sign-in token
+    if (raw.settings && raw.settings.hubTokenEnc) {
+      try { raw.settings.hubToken = safeStorage.decryptString(Buffer.from(raw.settings.hubTokenEnc, 'base64')); } catch { raw.settings.hubToken = ''; }
+      delete raw.settings.hubTokenEnc;
+    }
     return raw;
   } catch { return null; }
 }
@@ -84,6 +89,10 @@ function writeData(data) {
       d.keyEnc = safeStorage.encryptString(d.key).toString('base64');
       delete d.key;
     }
+  }
+  if (copy.settings && copy.settings.hubToken) {
+    if (safeStorage.isEncryptionAvailable()) copy.settings.hubTokenEnc = safeStorage.encryptString(copy.settings.hubToken).toString('base64');
+    delete copy.settings.hubToken; // never write the token in plain text
   }
   fs.mkdirSync(path.dirname(dataFile()), { recursive: true });
   fs.writeFileSync(dataFile(), JSON.stringify(copy, null, 2));
@@ -252,6 +261,24 @@ async function runSelfTest() {
   const js = (code) => win.webContents.executeJavaScript(code);
   const out = path.join(SELFTEST, 'rec');
   fs.writeFileSync(path.join(SELFTEST, 'screenshot0.png'), (await win.webContents.capturePage()).toPNG());
+  // optional sign-in test: OB_SELFTEST_LOGIN="http://server|username|password"
+  if (process.env.OB_SELFTEST_LOGIN) {
+    const [srv, user, pass] = process.env.OB_SELFTEST_LOGIN.split('|');
+    await js(`document.getElementById('btnSettings').click()`);
+    await wait(2500);
+    await js(`(() => { const box = document.getElementById('accountHead').nextElementSibling; const ins = box.querySelectorAll('input');
+      const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input')); };
+      set(ins[0], ${JSON.stringify(srv)}); ins[1].value = ${JSON.stringify(user)}; ins[2].value = ${JSON.stringify(pass)};
+      [...box.querySelectorAll('button')].find(b => b.textContent === 'Sign in').click(); })()`);
+    await wait(2500);
+    fs.writeFileSync(path.join(SELFTEST, 'screenshot-signin.png'), (await win.webContents.capturePage()).toPNG());
+    await js(`[...document.querySelectorAll('.modal-actions button')].find(b => b.textContent === 'Save').click()`);
+    await wait(800);
+    logs.push('signin: ' + JSON.stringify(await js(`(() => { const d = window.__studio.data; const hub = d.destinations.find(x => x.platform === 'hub');
+      return { channel: d.settings.hubChannel, hasToken: !!d.settings.hubToken, hubServer: hub && hub.server, hubKeyPrefix: hub && hub.key && hub.key.slice(0, 5), hubEnabled: hub && hub.enabled }; })()`)));
+    const saved = fs.readFileSync(path.join(app.getPath('userData'), 'studio.json'), 'utf8');
+    logs.push('token stored in plain text: ' + saved.includes('"hubToken"'));
+  }
   // countdown test: 3-second timer on scene 1, mic muted → expect switch to Live + mic unmuted after going live
   await js(`(() => { const d = window.__studio.data; d.settings.micMuted = true; const t = d.scenes[0].elements.find(e => e.type === 'timer'); t.props.minutes = 0.05; })()`);
   await js(`(() => { const s = window.__studio.data.settings; s.record = true; s.recordPath = ${JSON.stringify(out)}; s.encoder = 'libx264'; window.__studio.data.destinations.forEach(d => d.enabled = false); document.getElementById('btnGoLive').click(); })()`);

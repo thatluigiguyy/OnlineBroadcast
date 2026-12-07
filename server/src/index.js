@@ -7,8 +7,12 @@ import crypto from 'node:crypto';
 import { q, hashPassword, verifyPassword, colorFor, newStreamKey } from './db.js';
 import { live } from './live.js';
 import { attachChat, viewerCount, broadcast } from './chat.js';
-import { startMedia, hlsDir, thumbFile } from './media.js';
-import { HTTP_PORT, RTMP_PORT, WEB_DIST, PUBLIC_RTMP } from './config.js';
+import { startMedia, hlsDir, thumbFile, ffmpegPath, kickPublisher } from './media.js';
+import { HTTP_PORT, RTMP_PORT, WEB_DIST, PUBLIC_RTMP, DATA_DIR } from './config.js';
+import { execFile } from 'node:child_process';
+
+const AVATAR_DIR = path.join(DATA_DIR, 'avatars');
+const avatarFile = (u) => path.join(AVATAR_DIR, `${u.id}.jpg`);
 
 const app = express();
 app.disable('x-powered-by');
@@ -32,6 +36,7 @@ function auth(req) {
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
   return token ? q.sessionUser.get(token) || null : null;
 }
+const bearer = (req) => { const h = req.headers.authorization || ''; return h.startsWith('Bearer ') ? h.slice(7) : ''; };
 function requireAuth(req, res, next) {
   const u = auth(req);
   if (!u) return res.status(401).json({ error: 'Not logged in' });
@@ -43,6 +48,7 @@ function publicChannel(u, viewer) {
   const last = l ? null : q.lastBroadcast.get(u.id);
   return {
     username: u.username, displayName: u.display_name, title: u.title, category: u.category, bio: u.bio, color: u.color,
+    avatar: u.avatar_version ? `/avatars/${u.username}.jpg?v=${u.avatar_version}` : null,
     followers: q.followerCount.get(u.id).n,
     live: !!l, startedAt: l ? l.startedAt : null, viewers: l ? viewerCount(u.username) : 0,
     lastLive: last ? last.ended_at : null,
@@ -116,6 +122,70 @@ app.patch('/api/me', requireAuth, (req, res) => {
 app.post('/api/me/stream-key', requireAuth, (req, res) => {
   q.setKey.run(newStreamKey(), req.user.id);
   res.json(privateUser(q.userById.get(req.user.id)));
+});
+
+// ---------- account settings ----------
+app.post('/api/me/password', requireAuth, (req, res) => {
+  if (limit('pw:' + req.user.id, 10, 900_000)) return res.status(429).json({ error: 'Too many attempts, try again later' });
+  const current = String(req.body.current || ''), next = String(req.body.next || '');
+  if (!verifyPassword(current, req.user.password_hash)) return res.status(401).json({ error: 'Current password is wrong' });
+  if (next.length < 8) return res.status(400).json({ error: 'New password must be at least 8 characters' });
+  q.setPassword.run(hashPassword(next), req.user.id);
+  q.deleteOtherSessions.run(req.user.id, bearer(req)); // sign out everywhere else
+  res.json({ ok: true });
+});
+
+app.get('/api/me/sessions', requireAuth, (req, res) => res.json({ count: q.countSessions.get(req.user.id).n }));
+
+app.post('/api/auth/logout-others', requireAuth, (req, res) => {
+  const before = q.countSessions.get(req.user.id).n;
+  q.deleteOtherSessions.run(req.user.id, bearer(req));
+  res.json({ ok: true, signedOut: before - 1 });
+});
+
+app.delete('/api/me', requireAuth, (req, res) => {
+  if (limit('del:' + req.user.id, 5, 900_000)) return res.status(429).json({ error: 'Too many attempts, try again later' });
+  if (!verifyPassword(String(req.body.password || ''), req.user.password_hash)) return res.status(401).json({ error: 'Password is wrong' });
+  const u = req.user;
+  kickPublisher(u.id);
+  q.deleteUserSessions.run(u.id);
+  q.deleteUser.run(u.id); // follows + broadcasts cascade
+  fs.rm(avatarFile(u), { force: true }, () => {});
+  fs.rm(thumbFile(u), { force: true }, () => {});
+  res.json({ ok: true });
+});
+
+// avatar upload: raw image body (png/jpeg/webp/gif, max 4 MB) -> 256x256 jpeg
+app.post('/api/me/avatar', requireAuth, express.raw({ type: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], limit: '4mb' }), (req, res) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'Send a PNG, JPEG, WebP or GIF image' });
+  if (limit('av:' + req.user.id, 20, 3600_000)) return res.status(429).json({ error: 'Too many uploads, try later' });
+  fs.mkdirSync(AVATAR_DIR, { recursive: true });
+  const tmpIn = path.join(AVATAR_DIR, `${req.user.id}.upload`);
+  const tmpOut = path.join(AVATAR_DIR, `${req.user.id}.tmp.jpg`);
+  fs.writeFileSync(tmpIn, req.body);
+  execFile(ffmpegPath, ['-y', '-loglevel', 'error', '-i', tmpIn, '-frames:v', '1',
+    '-vf', 'scale=256:256:force_original_aspect_ratio=increase,crop=256:256', '-q:v', '3', tmpOut],
+  { timeout: 15000, windowsHide: true }, (err) => {
+    fs.rm(tmpIn, { force: true }, () => {});
+    if (err) return res.status(400).json({ error: "That file couldn't be read as an image" });
+    fs.renameSync(tmpOut, avatarFile(req.user));
+    q.setAvatarVersion.run(Date.now(), req.user.id);
+    res.json(privateUser(q.userById.get(req.user.id)));
+  });
+});
+
+app.delete('/api/me/avatar', requireAuth, (req, res) => {
+  fs.rm(avatarFile(req.user), { force: true }, () => {});
+  q.setAvatarVersion.run(0, req.user.id);
+  res.json(privateUser(q.userById.get(req.user.id)));
+});
+
+app.get('/avatars/:file', (req, res) => {
+  const m = req.params.file.match(/^(\w+)\.jpg$/);
+  const u = m && q.userByName.get(m[1]);
+  if (!u || !u.avatar_version || !fs.existsSync(avatarFile(u))) return res.sendStatus(404);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(avatarFile(u));
 });
 
 app.get('/api/me/following', requireAuth, (req, res) => {

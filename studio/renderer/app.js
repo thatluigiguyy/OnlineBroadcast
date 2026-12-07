@@ -715,7 +715,59 @@
     const field = (label, input) => h('div', { class: 'field' }, h('label', {}, label), input);
     const st = S.hubLink.status;
     const hubStatus = h('span', { class: 'inline-status' + (st === 'connected' ? ' ok' : '') }, h('i'),
-      st === 'connected' ? `Connected to ${data.settings.hubChannel}` : st === 'off' ? 'Not connected' : st === 'connecting' ? 'Connecting…' : 'Cannot reach server');
+      st === 'connected' ? `Chat & alerts connected to ${data.settings.hubChannel}` : st === 'off' ? 'Chat & alerts not connected' : st === 'connecting' ? 'Connecting…' : 'Cannot reach server');
+
+    // --- OnlineBroadcast sign-in: fills in stream key, server and username automatically ---
+    const accountBox = h('div');
+    const applyAccount = (user, rtmpUrl, token) => {
+      ds.hubToken = token; ds.hubChannel = user.username;
+      let d = draft.destinations.find((x) => x.platform === 'hub');
+      if (!d) { d = { id: uid(), platform: 'hub', server: '', key: '', enabled: true }; draft.destinations.push(d); }
+      d.server = rtmpUrl; d.key = user.streamKey; d.enabled = true;
+      renderDests(); renderAccount();
+    };
+    const renderAccount = () => {
+      if (ds.hubToken && ds.hubChannel) {
+        accountBox.replaceChildren(h('div', { class: 'account-card' },
+          h('div', { class: 'account-avatar' }, ds.hubChannel[0].toUpperCase()),
+          h('div', { class: 'account-meta' }, h('b', {}, ds.hubChannel), h('small', {}, `Signed in to ${ds.hubServer}`)),
+          h('button', { class: 'btn sm', onclick: async (ev) => {
+            ev.currentTarget.disabled = true;
+            const r = await syncHubAccount(ds.hubServer, ds.hubToken);
+            if (r.user) { applyAccount(r.user, r.rtmpUrl, ds.hubToken); toast('Stream key synced'); }
+            else { toast(r.error, 4000); if (r.expired) { ds.hubToken = ''; renderAccount(); } }
+          } }, 'Sync stream key'),
+          h('button', { class: 'btn sm ghost', onclick: () => {
+            hubFetch(ds.hubServer, '/api/auth/logout', { method: 'POST', token: ds.hubToken }).catch(() => {});
+            ds.hubToken = '';
+            const d = draft.destinations.find((x) => x.platform === 'hub');
+            if (d) { d.key = ''; d.enabled = false; }
+            renderDests(); renderAccount();
+          } }, 'Sign out')));
+        return;
+      }
+      const server = h('input', { type: 'url', value: ds.hubServer, placeholder: 'https://your-server', oninput: (ev) => (ds.hubServer = ev.target.value.trim().replace(/\/+$/, '')) });
+      const user = h('input', { type: 'text', placeholder: 'Username', autocomplete: 'username' });
+      const pass = h('input', { type: 'password', placeholder: 'Password', autocomplete: 'current-password' });
+      const msg = h('p', { class: 'hint' }, 'Sign in to fill in your stream key automatically and show your chat, follow alerts and goal bar on stream.');
+      const go = h('button', { class: 'btn primary', onclick: async () => {
+        msg.className = 'hint'; msg.textContent = 'Signing in…'; go.disabled = true;
+        try {
+          const r = await hubFetch(ds.hubServer, '/api/auth/login', { method: 'POST', body: { username: user.value.trim(), password: pass.value } });
+          const cfg = await hubFetch(ds.hubServer, '/api/config');
+          applyAccount(r.user, cfg.rtmpUrl, r.token);
+          toast(`Signed in as ${r.user.username}`);
+        } catch (err) { msg.className = 'hint err-text'; msg.textContent = err.message; go.disabled = false; }
+      } }, 'Sign in');
+      pass.addEventListener('keydown', (e) => { if (e.key === 'Enter') go.click(); });
+      accountBox.replaceChildren(
+        h('div', { class: 'settings-grid' }, field('Server', server), h('div')),
+        h('div', { class: 'settings-grid', style: 'margin-top:10px' }, field('Username', user), field('Password', pass)),
+        h('div', { class: 'btn-row', style: 'margin-top:12px;justify-content:flex-start' }, go,
+          h('button', { class: 'btn ghost', onclick: () => studioApi.open(`${ds.hubServer}/signup`) }, 'Create an account')),
+        msg);
+    };
+    renderAccount();
 
     openModal(h('div', {},
       h('h2', {}, 'Settings'),
@@ -741,10 +793,8 @@
       h('h4', { id: 'destHead' }, 'Destinations (multistream)'),
       destBox,
       h('button', { class: 'btn', onclick: () => { draft.destinations.push({ id: uid(), platform: 'custom', server: '', key: '', enabled: true }); renderDests(); } }, I('plus', 15), 'Add destination'),
-      h('h4', {}, 'OnlineBroadcast account (chat, follow alerts, goal bar)'),
-      h('div', { class: 'settings-grid' },
-        field('OnlineBroadcast server', h('input', { type: 'url', value: ds.hubServer, oninput: (ev) => (ds.hubServer = ev.target.value) })),
-        field('Your OnlineBroadcast username', h('input', { type: 'text', value: ds.hubChannel, oninput: (ev) => (ds.hubChannel = ev.target.value) }))),
+      h('h4', { id: 'accountHead' }, 'OnlineBroadcast account'),
+      accountBox,
       hubStatus,
       h('div', { class: 'modal-actions' },
         h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'),
@@ -794,6 +844,44 @@
   };
 
   function connectHub() { S.hubLink.configure(data.settings.hubServer, data.settings.hubChannel); }
+
+  // ---------- OnlineBroadcast account ----------
+  async function hubFetch(server, apiPath, { method = 'GET', body, token } = {}) {
+    if (!/^https?:\/\//.test(server || '')) throw new Error('Enter the server address first (https://…)');
+    const headers = {};
+    if (body) headers['Content-Type'] = 'application/json';
+    if (token) headers.Authorization = `Bearer ${token}`;
+    let res;
+    try { res = await fetch(server.replace(/\/+$/, '') + apiPath, { method, headers, body: body ? JSON.stringify(body) : undefined }); }
+    catch { throw new Error(`Can't reach ${server}`); }
+    const json = await res.json().catch(() => null);
+    if (!json) throw new Error(`${server} isn't an OnlineBroadcast server`);
+    if (!res.ok) { const e = new Error(json.error || `Request failed (${res.status})`); e.status = res.status; throw e; }
+    return json;
+  }
+  /** Re-reads the signed-in account (stream key may have been reset on the website). */
+  async function syncHubAccount(server, token) {
+    try {
+      const [user, cfg] = await Promise.all([hubFetch(server, '/api/me', { token }), hubFetch(server, '/api/config')]);
+      return { user, rtmpUrl: cfg.rtmpUrl };
+    } catch (e) {
+      return { error: e.status === 401 ? 'Your OnlineBroadcast sign-in expired. Sign in again in Settings.' : e.message, expired: e.status === 401 };
+    }
+  }
+  async function syncOnStartup() {
+    const s = data.settings;
+    if (!s.hubToken) return;
+    const r = await syncHubAccount(s.hubServer, s.hubToken);
+    if (r.expired) { s.hubToken = ''; save(); log(r.error, true); return; }
+    if (!r.user) return; // offline: keep the saved key
+    s.hubChannel = r.user.username;
+    let d = data.destinations.find((x) => x.platform === 'hub');
+    if (!d) { d = { id: uid(), platform: 'hub', server: '', key: '', enabled: true }; data.destinations.push(d); }
+    const changed = d.key !== r.user.streamKey || d.server !== r.rtmpUrl;
+    d.server = r.rtmpUrl; d.key = r.user.streamKey;
+    save(); renderDestQuick(); connectHub();
+    log(`Signed in to OnlineBroadcast as ${r.user.username}${changed ? ' (stream key updated)' : ''}`);
+  }
   S.hubLink.on('status', (st) => { if (st === 'connected') log(`Connected to OnlineBroadcast channel "${data.settings.hubChannel}"`); });
 
   // ---------- go live ----------
@@ -879,6 +967,7 @@
   syncMounts();
   startLoop();
   connectHub();
+  syncOnStartup();
   await setupMic(); await setupDesktop();
   renderMixer();
   log('OnlineBroadcast Studio ready. Add elements with +, set stream keys in Settings, then Go Live.');

@@ -61,8 +61,18 @@ export function verifyPassword(pw, stored) {
   return crypto.timingSafeEqual(hash, Buffer.from(hashHex, 'hex'));
 }
 
+// ---- migrations ----
+const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userCols.includes('avatar_version')) db.exec('ALTER TABLE users ADD COLUMN avatar_version INTEGER NOT NULL DEFAULT 0');
+
 // ---- prepared statements ----
 export const q = {
+  setPassword: db.prepare('UPDATE users SET password_hash = ? WHERE id = ?'),
+  setAvatarVersion: db.prepare('UPDATE users SET avatar_version = ? WHERE id = ?'),
+  deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+  deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
+  deleteOtherSessions: db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?'),
+  countSessions: db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?'),
   userByName: db.prepare('SELECT * FROM users WHERE username = ?'),
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
   userByKey: db.prepare('SELECT * FROM users WHERE stream_key = ?'),

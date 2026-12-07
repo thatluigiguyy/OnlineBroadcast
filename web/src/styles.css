@@ -210,3 +210,12 @@ label { display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-
   .search { display: none; }
   .channel-info { flex-wrap: wrap; }
 }
+
+/* account settings + avatars */
+.avatar { overflow: hidden; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar.is-live { box-shadow: 0 0 0 2px #101013, 0 0 0 4px var(--live); }
+.col-gap { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.notice-ok { background: rgba(48, 209, 88, 0.12); border: 1px solid rgba(48, 209, 88, 0.35); color: #7ee2a0; padding: 8px 12px; border-radius: 12px; }
+.danger-zone { border-color: rgba(255, 69, 58, 0.3); }
+.danger-zone h3 { color: #ff8a80; }

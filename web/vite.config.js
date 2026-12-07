@@ -31,6 +31,7 @@ export default defineConfig({
       '/api': target,
       '/hls': target,
       '/thumbs': target,
+      '/avatars': target,
       '/ws': { target: target.replace(/^http/, 'ws'), ws: true },
     },
   },

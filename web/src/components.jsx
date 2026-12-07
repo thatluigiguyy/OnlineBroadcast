@@ -7,8 +7,8 @@ import { Icon } from './icons.jsx';
 export function Avatar({ ch, size = 36 }) {
   const name = ch.displayName || ch.username || '?';
   return (
-    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.42, background: ch.color, boxShadow: ch.live ? `0 0 0 2px var(--bg), 0 0 0 4px var(--live)` : 'none' }}>
-      {name[0].toUpperCase()}
+    <span className={'avatar' + (ch.live ? ' is-live' : '')} style={{ width: size, height: size, fontSize: size * 0.42, background: ch.color }}>
+      {ch.avatar ? <img src={media(ch.avatar)} alt="" /> : name[0].toUpperCase()}
     </span>
   );
 }

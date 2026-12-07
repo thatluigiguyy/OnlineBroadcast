@@ -11,8 +11,10 @@ import { C, s } from './theme';
 // ---------- small components ----------
 export function Avatar({ ch, size = 36 }) {
   return (
-    <View style={[s.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: ch.color }, ch.live && s.avatarLive]}>
-      <Text style={{ color: '#fff', fontWeight: '800', fontSize: size * 0.42 }}>{(ch.displayName || '?')[0].toUpperCase()}</Text>
+    <View style={[s.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: ch.color, overflow: 'hidden' }, ch.live && s.avatarLive]}>
+      {ch.avatar
+        ? <Image source={{ uri: abs(ch.avatar) }} style={{ width: '100%', height: '100%' }} />
+        : <Text style={{ color: '#fff', fontWeight: '800', fontSize: size * 0.42 }}>{(ch.displayName || '?')[0].toUpperCase()}</Text>}
     </View>
   );
 }

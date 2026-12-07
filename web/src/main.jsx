@@ -6,6 +6,7 @@ import { api, fmtNum, loadConfig } from './api.js';
 import { Avatar } from './components.jsx';
 import { Icon, LogoMark } from './icons.jsx';
 import { Home, Channel, Category, Search, Auth, Dashboard, NotFound } from './pages.jsx';
+import Settings from './Settings.jsx';
 import './styles.css';
 
 function TopBar({ onMenu }) {
@@ -31,6 +32,7 @@ function TopBar({ onMenu }) {
               <div className="dropdown-head"><b>{user.displayName}</b><span className="muted small">{fmtNum(user.followers)} followers</span></div>
               <Link to={`/${user.username}`} onClick={() => setOpen(false)}><Icon name="user" size={15} />My channel</Link>
               <Link to="/dashboard" onClick={() => setOpen(false)}><Icon name="dashboard" size={15} />Creator dashboard</Link>
+              <Link to="/settings" onClick={() => setOpen(false)}><Icon name="sliders" size={15} />Account settings</Link>
               <button onClick={() => { setOpen(false); logout(); nav('/'); }}><Icon name="logout" size={15} />Log out</button>
             </div>
           )}
@@ -94,6 +96,7 @@ function App() {
             <Route path="/login" element={<Auth mode="login" />} />
             <Route path="/signup" element={<Auth mode="signup" />} />
             <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/settings" element={<Settings />} />
             <Route path="/search" element={<Search />} />
             <Route path="/category/:name" element={<Category />} />
             <Route path="/:name" element={<Channel />} />
