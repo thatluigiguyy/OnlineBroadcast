@@ -41,7 +41,9 @@ Pages is served over HTTPS, so the server must be reachable over **HTTPS** too (
 
 ## Running the server
 
-Requirements: Node.js 22.13+ and FFmpeg on PATH.
+**Free 24/7 hosting:** follow [deploy/ORACLE-CLOUD.md](deploy/ORACLE-CLOUD.md). One pasted script sets up the server with HTTPS on an Oracle Cloud Always Free machine.
+
+To run it yourself instead, you need Node.js 22.13+ and FFmpeg on PATH:
 
 ```powershell
 cd server
