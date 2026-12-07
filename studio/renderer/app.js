@@ -723,6 +723,127 @@
   }
   $('#editDests').onclick = () => openSettings('dest');
 
+  // ---------- alert connections & goal funding ----------
+  const IG_DEFAULTS = {
+    twitchChannel: '', twitchClientId: '', twitchAccessSecret: '', twitchRefreshSecret: '', twitchLogin: '',
+    youtubeChannel: '', youtubeKeySecret: '', youtubeVideo: '',
+    streamlabsSecret: '', streamlabsRelay: false, streamelementsSecret: '', streamelementsRelay: false,
+    fundraiserUrls: '', paypalClientId: '', paypalSecret: '', paypalSandbox: false, paypalSince: '',
+    customWsUrl: '', customPollUrl: '', customPollSeconds: 15, webhookEnabled: false, webhookPort: 4747, webhookLan: false, webhookSecret: '',
+  };
+  data.settings.integrations = { ...IG_DEFAULTS, ...(data.settings.integrations || {}) };
+  const igStatus = {}; // id -> { state, detail }
+  const igStatusEls = new Map(); // id -> Set<element>
+  const paintStatus = (id) => {
+    const st = igStatus[id] || { state: 'off', detail: '' };
+    for (const el of igStatusEls.get(id) || []) {
+      el.className = 'conn-status ' + st.state;
+      el.lastChild.textContent = st.state === 'off' ? 'Not connected' : st.state === 'connecting' ? 'Connecting…' : st.detail || (st.state === 'connected' ? 'Connected' : 'Error');
+    }
+  };
+  studioApi.on('integration:status', (st) => { igStatus[st.id] = st; paintStatus(st.id); if (st.state === 'error' && st.detail) log(`${st.id}: ${st.detail}`, true); });
+  studioApi.on('integration:tokens', (t) => { Object.assign(data.settings.integrations, t); save(); });
+  studioApi.integrationsStatuses().then((all) => { Object.assign(igStatus, all || {}); for (const id of Object.keys(igStatus)) paintStatus(id); }).catch(() => {});
+  const applyIntegrations = () => studioApi.integrationsConfigure({ ...data.settings.integrations });
+
+  function connectionSections(ig) {
+    const statusEl = (id) => {
+      const el = h('div', { class: 'conn-status off' }, h('i'), h('span', {}, ''));
+      if (!igStatusEls.has(id)) igStatusEls.set(id, new Set());
+      igStatusEls.get(id).add(el); setTimeout(() => paintStatus(id));
+      return el;
+    };
+    const fld = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label), input, hint ? h('p', { class: 'hint' }, hint) : null);
+    const txt = (key, placeholder) => h('input', { type: 'text', value: ig[key] || '', placeholder: placeholder || '', oninput: (e) => (ig[key] = e.target.value.trim()) });
+    const secret = (key, placeholder) => {
+      const inp = h('input', { type: 'password', value: ig[key] || '', placeholder: placeholder || 'Paste here', oninput: (e) => (ig[key] = e.target.value.trim()) });
+      return h('div', { class: 'keywrap' }, inp, h('button', { class: 'btn icon-only', title: 'Show / hide', onclick: (ev) => { inp.type = inp.type === 'password' ? 'text' : 'password'; ev.currentTarget.replaceChildren(I(inp.type === 'password' ? 'eye' : 'eyeOff', 15)); } }, I('eye', 15)));
+    };
+    const chk = (key, label) => h('label', { class: 'switch accent' }, h('input', { type: 'checkbox', checked: !!ig[key], onchange: (e) => (ig[key] = e.target.checked) }), h('span', { class: 'track' }, h('span', { class: 'knob' })), h('span', { class: 'switch-label' }, label));
+    const linkBtn = (label, url) => h('button', { class: 'link', onclick: () => studioApi.open(url) }, label);
+    const card = (badge, title, statusId, ...body) => h('div', { class: 'conn-card' },
+      h('div', { class: 'conn-head' }, h('span', { class: 'plat', style: `background:${badge[0]};color:${badge[2] || '#fff'}` }, badge[1]), h('b', {}, title), h('div', { class: 'spacer' }), statusEl(statusId)), ...body);
+
+    // Twitch login (device code: you approve in your browser, Studio never sees your password)
+    const twitchBox = h('div');
+    const renderTwitch = () => {
+      if (ig.twitchAccessSecret) {
+        twitchBox.replaceChildren(h('div', { class: 'conn-row' }, h('span', {}, `Logged in${ig.twitchLogin ? ' as ' + ig.twitchLogin : ''}: follows, subs, gift subs, bits and raids.`),
+          h('button', { class: 'btn sm ghost', onclick: () => { ig.twitchAccessSecret = ''; ig.twitchRefreshSecret = ''; ig.twitchLogin = ''; renderTwitch(); } }, 'Disconnect')));
+        return;
+      }
+      const msg = h('p', { class: 'hint' }, 'Without logging in you still get subs, gift subs, bits and raids. Follows need the login below.');
+      const btn = h('button', { class: 'btn sm primary', onclick: async () => {
+        if (!ig.twitchClientId) { msg.className = 'hint err-text'; msg.textContent = 'Paste your Twitch Client ID first.'; return; }
+        btn.disabled = true; msg.className = 'hint'; msg.textContent = 'Opening Twitch…';
+        const d = await studioApi.twitchDeviceStart(ig.twitchClientId);
+        if (d.error) { msg.className = 'hint err-text'; msg.textContent = d.error; btn.disabled = false; return; }
+        msg.replaceChildren('Your browser opened Twitch. If it asks for a code, enter ', h('b', { class: 'code' }, d.user_code), ' then click Authorize.');
+        const until = Date.now() + (d.expires_in || 1800) * 1000;
+        while (Date.now() < until) {
+          await new Promise((r) => setTimeout(r, Math.max(5, d.interval || 5) * 1000));
+          const r = await studioApi.twitchDevicePoll(ig.twitchClientId, d.device_code);
+          if (r.pending) continue;
+          if (r.error) { msg.className = 'hint err-text'; msg.textContent = r.error; btn.disabled = false; return; }
+          ig.twitchAccessSecret = r.access; ig.twitchRefreshSecret = r.refresh;
+          try { const v = await fetch('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: `OAuth ${r.access}` } }).then((x) => x.json()); ig.twitchLogin = v.login || ''; } catch {}
+          renderTwitch(); toast('Twitch connected. Click Save to start listening.'); return;
+        }
+        msg.className = 'hint err-text'; msg.textContent = 'The code expired. Try again.'; btn.disabled = false;
+      } }, 'Log in with Twitch');
+      twitchBox.replaceChildren(
+        fld('Twitch Client ID (for follows)', txt('twitchClientId', 'e.g. abc123…'), null),
+        h('p', { class: 'hint' }, 'Free, one time: ', linkBtn('dev.twitch.tv/console/apps', 'https://dev.twitch.tv/console/apps'), ' → Register Your Application → name it anything, OAuth Redirect URL ', h('code', {}, 'http://localhost'), ', Category "Broadcaster Suite", Client Type ', h('b', {}, 'Public'), ' → copy the Client ID.'),
+        h('div', { class: 'conn-row' }, btn), msg);
+    };
+    renderTwitch();
+
+    // local webhook token
+    if (!ig.webhookSecret) ig.webhookSecret = (crypto.randomUUID ? crypto.randomUUID() : uid() + uid()).replace(/-/g, '').slice(0, 24);
+    const hookUrl = () => `http://localhost:${ig.webhookPort || 4747}/fund`;
+
+    return [
+      h('h4', { id: 'alertsHead' }, 'Alert connections'),
+      h('p', { class: 'sub' }, 'These trigger your Alerts element. Everything you paste here is stored encrypted on this PC.'),
+      card(['#9146ff', 'Tw'], 'Twitch', 'twitch',
+        fld('Your Twitch channel name', txt('twitchChannel', 'yourchannel')), twitchBox),
+      card(['#ff0033', 'YT'], 'YouTube', 'youtube',
+        h('div', { class: 'settings-grid' }, fld('Channel (@handle or ID)', txt('youtubeChannel', '@yourname')), fld('API key', secret('youtubeKeySecret'))),
+        fld('Live video URL (optional)', txt('youtubeVideo', 'https://youtube.com/live/…'), 'Leave empty: Studio finds your live video by itself while you are live (uses more of YouTube\'s free daily quota).'),
+        h('p', { class: 'hint' }, 'Free API key: ', linkBtn('console.cloud.google.com', 'https://console.cloud.google.com/apis/library/youtube.googleapis.com'), ' → enable "YouTube Data API v3" → Credentials → Create API key. No billing needed. Gives members, Super Chats and a "new subscriber" alert (YouTube does not share subscriber names).')),
+      card(['#80f5d2', 'SL', '#1c1c1e'], 'Streamlabs', 'streamlabs',
+        fld('Socket API token', secret('streamlabsSecret'), null),
+        h('p', { class: 'hint' }, linkBtn('streamlabs.com/dashboard#/settings/api-settings', 'https://streamlabs.com/dashboard#/settings/api-settings'), ' → API Tokens → copy "Your Socket API Token".'),
+        chk('streamlabsRelay', 'Also get my Twitch / YouTube events through Streamlabs (easy alternative to the logins above)')),
+      card(['#2c46e8', 'SE'], 'StreamElements', 'streamelements',
+        fld('JWT token', secret('streamelementsSecret'), null),
+        h('p', { class: 'hint' }, linkBtn('streamelements.com/dashboard/account/channels', 'https://streamelements.com/dashboard/account/channels'), ' → Show secrets → copy the JWT Token.'),
+        chk('streamelementsRelay', 'Also get my Twitch / YouTube events through StreamElements')),
+
+      h('h4', { id: 'fundsHead' }, 'Goal funding'),
+      h('p', { class: 'sub' }, 'These feed money totals into your Goal bar (set its Track to a money source). They never pop up as alerts.'),
+      card(['#00b964', 'GF'], 'Fundraiser pages', 'pages',
+        fld('Page links (one per line)', h('textarea', { rows: 2, value: ig.fundraiserUrls || '', placeholder: 'https://www.gofundme.com/f/your-fundraiser', oninput: (e) => (ig.fundraiserUrls = e.target.value) }),
+          'GoFundMe, PayPal fundraisers or any page that shows a "raised" amount. Checked every minute.')),
+      card(['#003087', 'PP'], 'PayPal', 'paypal',
+        h('div', { class: 'settings-grid' }, fld('Client ID', txt('paypalClientId')), fld('Secret', secret('paypalSecret'))),
+        fld('Count money received since', h('input', { type: 'date', value: ig.paypalSince || '', onchange: (e) => (ig.paypalSince = e.target.value) }), 'Empty = last 30 days. Checked every 5 minutes.'),
+        h('p', { class: 'hint' }, 'Business account: ', linkBtn('developer.paypal.com/dashboard/applications', 'https://developer.paypal.com/dashboard/applications/live'), ' → Create App → turn on "Transaction search" → copy Client ID and Secret. PayPal can take up to 3 hours to report new payments.'),
+        chk('paypalSandbox', 'Sandbox (test mode)')),
+      card(['#3a3a40', '{ }'], 'Custom server / URL', 'customPoll',
+        fld('JSON URL to check', txt('customPollUrl', 'https://your-server/total'), 'Return a number, or {"total": 123, "goal": 500, "currency": "USD"}.'),
+        h('div', { class: 'settings-grid' }, fld('Check every (seconds)', h('input', { type: 'number', min: 5, max: 3600, value: ig.customPollSeconds || 15, oninput: (e) => (ig.customPollSeconds = +e.target.value) })),
+          h('div', {}, h('div', { class: 'conn-mini' }, 'WebSocket'), statusEl('customWs'))),
+        fld('Or a WebSocket URL', txt('customWsUrl', 'wss://your-server/funds'), 'Each message is a number or the same JSON.')),
+      card(['#3a3a40', 'WH'], 'Local webhook', 'webhook',
+        chk('webhookEnabled', 'Let other apps and scripts set my goal total'),
+        h('div', { class: 'settings-grid' }, fld('Port', h('input', { type: 'number', min: 1024, max: 65535, value: ig.webhookPort || 4747, oninput: (e) => (ig.webhookPort = +e.target.value) })),
+          fld('Token', h('div', { class: 'keywrap' }, h('input', { type: 'text', readOnly: true, value: ig.webhookSecret }), h('button', { class: 'btn icon-only', title: 'Copy', onclick: () => { navigator.clipboard.writeText(ig.webhookSecret); toast('Token copied'); } }, I('copy', 15))))),
+        h('p', { class: 'hint' }, 'POST to ', h('code', {}, hookUrl()), ' with header ', h('code', {}, 'X-Token: <token>'), ' and body ', h('code', {}, '{"total": 250}'), ' to set the amount or ', h('code', {}, '{"add": 5}'), ' to add to it.'),
+        chk('webhookLan', 'Allow other devices on my network')),
+    ];
+  }
+
   // ---------- settings ----------
   let encoders = null;
   async function openSettings(focus) {
@@ -831,6 +952,7 @@
       h('h4', { id: 'accountHead' }, 'OnlineBroadcast account'),
       accountBox,
       hubStatus,
+      ...connectionSections(ds.integrations),
       h('div', { class: 'modal-actions' },
         h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'),
         h('button', { class: 'btn primary', onclick: () => {
@@ -839,9 +961,10 @@
           data.destinations = draft.destinations;
           for (const d of data.destinations) if (d.platform === 'hub' && !d.server) d.server = hubRtmp(ds.hubServer);
           if (oldW !== ds.width || oldH !== ds.height) rescale(oldW, oldH);
-          applyResolution(); startLoop(); renderDestQuick(); connectHub(); save(); closeModal(); toast('Settings saved');
+          applyResolution(); startLoop(); renderDestQuick(); connectHub(); applyIntegrations(); save(); closeModal(); toast('Settings saved');
         } }, 'Save'))));
     if (focus === 'dest') document.getElementById('destHead').scrollIntoView();
+    if (focus === 'alerts') document.getElementById('alertsHead').scrollIntoView();
   }
   function hubRtmp(server) {
     try { return `rtmp://${new URL(server).hostname}:1935/live`; } catch { return PLATFORMS.hub.server; }
@@ -1003,7 +1126,8 @@
   startLoop();
   connectHub();
   syncOnStartup();
-  await setupMic(); await setupDesktop();
+  applyIntegrations();
+  if (!S.noMedia) { await setupMic(); await setupDesktop(); }
   renderMixer();
   log('OnlineBroadcast Studio ready. Add elements with +, set stream keys in Settings, then Go Live.');
   studioApi.detectEncoders().then((e) => {

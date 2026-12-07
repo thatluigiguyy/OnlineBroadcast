@@ -73,6 +73,12 @@ function readData() {
       }
       delete d.keyEnc;
     }
+    // decrypt alert-connection secrets (any key ending in Secret)
+    const ig = raw.settings && raw.settings.integrations;
+    if (ig) for (const k of Object.keys(ig)) if (k.endsWith('SecretEnc')) {
+      try { ig[k.slice(0, -3)] = safeStorage.decryptString(Buffer.from(ig[k], 'base64')); } catch { ig[k.slice(0, -3)] = ''; }
+      delete ig[k];
+    }
     // decrypt the OnlineBroadcast sign-in token
     if (raw.settings && raw.settings.hubTokenEnc) {
       try { raw.settings.hubToken = safeStorage.decryptString(Buffer.from(raw.settings.hubTokenEnc, 'base64')); } catch { raw.settings.hubToken = ''; }
@@ -89,6 +95,11 @@ function writeData(data) {
       d.keyEnc = safeStorage.encryptString(d.key).toString('base64');
       delete d.key;
     }
+  }
+  const igc = copy.settings && copy.settings.integrations;
+  if (igc) for (const k of Object.keys(igc)) if (k.endsWith('Secret')) {
+    if (igc[k] && safeStorage.isEncryptionAvailable()) igc[k + 'Enc'] = safeStorage.encryptString(String(igc[k])).toString('base64');
+    delete igc[k]; // never write secrets in plain text
   }
   if (copy.settings && copy.settings.hubToken) {
     if (safeStorage.isEncryptionAvailable()) copy.settings.hubTokenEnc = safeStorage.encryptString(copy.settings.hubToken).toString('base64');
@@ -162,6 +173,7 @@ ipcMain.handle('stream:start', async (_e, cfg) => {
     return { ok: false, error: 'Could not start FFmpeg: ' + err.message };
   }
   streamStartedAt = Date.now();
+  integ.setLive(true);
   const proc = ffmpeg;
 
   proc.stdin.on('error', () => {}); // EPIPE when ffmpeg exits first
@@ -180,6 +192,7 @@ ipcMain.handle('stream:start', async (_e, cfg) => {
   proc.on('error', (err) => { send('stream:log', 'FFmpeg error: ' + err.message); });
   proc.on('exit', (code) => {
     if (ffmpeg === proc) ffmpeg = null;
+    integ.setLive(false);
     send('stream:ended', { code });
   });
 
@@ -224,6 +237,26 @@ ipcMain.handle('shell:open', (_e, p) => {
   if (/^https?:\/\//.test(p)) return shell.openExternal(p);
   return shell.openPath(p);
 });
+
+// ---------- alert connections ----------
+const { Integrations, twitchDeviceStart, twitchDevicePoll } = require('./integrations');
+const integ = new Integrations();
+integ.on('event', (ev) => send('integration:event', ev));
+integ.on('status', (st) => send('integration:status', st));
+integ.on('tokens', (t) => send('integration:tokens', t));
+integ.on('fund', (f) => send('integration:fund', f));
+integ.on('fund-reset', () => send('integration:fund-reset', {}));
+ipcMain.handle('integrations:funds', () => integ.funds);
+ipcMain.handle('integrations:configure', (_e, cfg) => { integ.configure(cfg); return true; });
+ipcMain.handle('integrations:statuses', () => integ.statuses);
+ipcMain.handle('twitch:deviceStart', async (_e, clientId) => {
+  try { const d = await twitchDeviceStart(String(clientId).trim()); shell.openExternal(d.verification_uri); return d; }
+  catch (e) { return { error: e.message }; }
+});
+ipcMain.handle('twitch:devicePoll', async (_e, clientId, deviceCode) => {
+  try { return await twitchDevicePoll(String(clientId).trim(), deviceCode); } catch (e) { return { error: e.message }; }
+});
+app.on('before-quit', () => { try { integ.configure({}); } catch {} });
 
 // ---------- file pickers for element media ----------
 const MIME = {
@@ -310,7 +343,8 @@ function createWindow() {
       backgroundThrottling: false, // keep compositing at full fps while minimised
     },
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // self-tests can run without touching the microphone or camera
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), process.env.OB_SELFTEST_NOMEDIA ? { query: { nomedia: '1' } } : undefined);
   win.on('close', (e) => {
     if (ffmpeg) {
       const choice = dialog.showMessageBoxSync(win, { type: 'warning', buttons: ['Stop stream & quit', 'Cancel'], defaultId: 1, message: 'You are live. Quit anyway?' });
@@ -335,6 +369,38 @@ async function runSelfTest() {
   const js = (code) => win.webContents.executeJavaScript(code);
   const out = path.join(SELFTEST, 'rec');
   fs.writeFileSync(path.join(SELFTEST, 'screenshot0.png'), (await win.webContents.capturePage()).toPNG());
+  // optional connections test: OB_SELFTEST_ALERTS=1 - fake platform events + goal money through the real engine
+  if (process.env.OB_SELFTEST_ALERTS) {
+    await js(`(() => {
+      const S = window.__studio, mk = S.makeElement;
+      S.data.scenes.push({ id: 'altest', name: 'Alerts test', elements: [
+        mk('color', 0, 0, 1920, 1080),
+        mk('alerts', 460, 120, 1000, 220, { duration: 30 }),
+        mk('goal', 460, 420, 1000, 90, { title: 'Server PC fund', track: 'all', target: 1500 }),
+        mk('follower', 460, 560, 520, 100),
+      ] });
+      S.syncMounts(); S.switchScene('altest');
+    })()`);
+    await wait(1500);
+    integ.fund('webhook', 'custom', { total: 250 });
+    integ.fund('page:test', 'pages', { total: 125.5 });
+    integ.push({ id: 'test-don', kind: 'donation', platform: 'streamlabs', user: 'Sam', amount: 5, currency: 'USD', display: '$5.00', message: 'For the server PC!' });
+    integ.push({ id: 'test-fol', kind: 'follow', platform: 'twitch', user: 'NewFriend' });
+    await wait(2500);
+    const shot = await js(`document.getElementById('program').toDataURL('image/png')`);
+    fs.writeFileSync(path.join(SELFTEST, 'alerts-output.png'), Buffer.from(shot.split(',')[1], 'base64'));
+    await js(`document.getElementById('btnSettings').click()`);
+    await wait(2500);
+    await js(`document.getElementById('alertsHead').scrollIntoView()`);
+    await wait(400);
+    fs.writeFileSync(path.join(SELFTEST, 'settings-alerts.png'), (await win.webContents.capturePage()).toPNG());
+    await js(`document.getElementById('fundsHead').scrollIntoView()`);
+    await wait(400);
+    fs.writeFileSync(path.join(SELFTEST, 'settings-funds.png'), (await win.webContents.capturePage()).toPNG());
+    await js(`document.getElementById('modal').classList.add('hidden')`);
+    await js(`(() => { const S = window.__studio; S.switchScene(S.data.scenes[0].id); S.data.scenes = S.data.scenes.filter(s => s.id !== 'altest'); S.syncMounts(); })()`);
+    logs.push('alerts test done');
+  }
   // optional element test: OB_SELFTEST_ELEMENTS=<folder with alert.gif, ding.wav, clip.mp4, s1.png, s2.png>
   if (process.env.OB_SELFTEST_ELEMENTS) {
     const a = process.env.OB_SELFTEST_ELEMENTS;

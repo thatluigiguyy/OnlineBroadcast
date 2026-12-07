@@ -195,6 +195,7 @@
       ],
       mountKey: (el) => el.props.deviceId + '|' + el.props.resolution,
       async mount(el, rt) {
+        if (window.Studio.noMedia) { rt.error = 'Camera off (test mode)'; return; }
         const [w, h] = el.props.resolution.split('x').map(Number);
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
@@ -389,11 +390,36 @@
       label: 'Alerts', size: [900, 240], cat: 'Interactive',
       defaults: {
         followText: '{user} just followed!', subText: 'Welcome to the community', duration: 6, accent: '#e5e5ea', textColor: '#ffffff', font: 'Segoe UI Variable Display', sound: true, style: 'slide',
-        media: '', mediaName: '', mediaLayout: 'left', customSound: '', soundName: '', soundVolume: 80, showCard: true,
+        media: '', mediaName: '', mediaLayout: 'left', customSound: '', soundName: '', soundVolume: 80, showCard: true, showBadge: true,
+        onFollow: true, onSub: true, onGift: true, onBits: true, onRaid: true, onDonation: true, onMember: true, onSuperchat: true, onSubscriber: true,
+        tplSub: '{user} subscribed!', tplResub: '{user} subscribed for {months} months!', tplGift: '{user} gifted {count} subs!', tplBits: '{user} cheered {amount} bits!',
+        tplRaid: '{user} is raiding with {count} viewers!', tplDonation: '{user} donated {amount}!', tplMember: '{user} became a member!',
+        tplSuperchat: '{user} sent a Super Chat: {amount}', tplSubscriber: 'New YouTube subscriber!', minBits: 1, minDonation: 0,
       },
       fields: [
-        { key: 'followText', label: 'Follow message', type: 'text', hint: 'Follows come from your OnlineBroadcast channel (Settings → OnlineBroadcast account).' },
-        { key: 'subText', label: 'Sub-line', type: 'text' },
+        { key: 'followText', label: 'Follow message', type: 'text', hint: 'Variables: {user} {amount} {months} {count} {platform}. Connect platforms in Settings → Alert connections.' },
+        { key: 'onFollow', label: 'Follows (Twitch, OnlineBroadcast)', type: 'checkbox' },
+        { key: 'tplSub', label: 'New sub message', type: 'text' },
+        { key: 'tplResub', label: 'Resub message', type: 'text' },
+        { key: 'onSub', label: 'Subs & resubs (Twitch)', type: 'checkbox' },
+        { key: 'tplGift', label: 'Gift subs / memberships message', type: 'text' },
+        { key: 'onGift', label: 'Gifted subs & memberships', type: 'checkbox' },
+        { key: 'tplBits', label: 'Bits message', type: 'text' },
+        { key: 'onBits', label: 'Bits (Twitch)', type: 'checkbox' },
+        { key: 'minBits', label: 'Minimum bits', type: 'number', min: 1, max: 100000 },
+        { key: 'tplRaid', label: 'Raid message', type: 'text' },
+        { key: 'onRaid', label: 'Raids (Twitch)', type: 'checkbox' },
+        { key: 'tplDonation', label: 'Donation message', type: 'text' },
+        { key: 'onDonation', label: 'Donations (Streamlabs, StreamElements)', type: 'checkbox' },
+        { key: 'minDonation', label: 'Minimum donation', type: 'number', min: 0, max: 100000, step: 0.5 },
+        { key: 'tplMember', label: 'Member message', type: 'text' },
+        { key: 'onMember', label: 'Members (YouTube)', type: 'checkbox' },
+        { key: 'tplSuperchat', label: 'Super Chat message', type: 'text' },
+        { key: 'onSuperchat', label: 'Super Chats (YouTube)', type: 'checkbox' },
+        { key: 'tplSubscriber', label: 'YouTube subscriber message', type: 'text', hint: "YouTube doesn't share who subscribed, only that the count went up." },
+        { key: 'onSubscriber', label: 'Subscribers (YouTube)', type: 'checkbox' },
+        { key: 'subText', label: 'Sub-line (when there is no message)', type: 'text' },
+        { key: 'showBadge', label: 'Show platform badge', type: 'checkbox' },
         { key: 'media', label: 'Alert GIF / image', type: 'file', kind: 'image', nameKey: 'mediaName', hint: 'Animated GIFs play on stream.' },
         { key: 'mediaLayout', label: 'GIF position', type: 'select', options: [['left', 'Left of text'], ['top', 'Above text'], ['background', 'Behind text'], ['only', 'GIF only (no card)']] },
         { key: 'sound', label: 'Play sound (on stream)', type: 'checkbox' },
@@ -405,14 +431,44 @@
         { key: 'accent', label: 'Accent', type: 'color' },
         { key: 'textColor', label: 'Text color', type: 'color' },
         { key: 'font', label: 'Font', type: 'select', options: FONTS },
-        { key: 'test', label: 'Send test alert', type: 'button', action: (el, rt) => rt.enqueue && rt.enqueue({ user: 'TestViewer' }) },
+        { key: 'test', label: 'Send test alert (cycles through types)', type: 'button', action: (el, rt) => {
+          const tests = [
+            { kind: 'follow', platform: 'twitch', user: 'TestViewer' },
+            { kind: 'sub', platform: 'twitch', user: 'TestViewer', months: 1 },
+            { kind: 'resub', platform: 'twitch', user: 'TestViewer', months: 7, message: 'Love the streams!' },
+            { kind: 'giftsub', platform: 'twitch', user: 'TestViewer', count: 5 },
+            { kind: 'bits', platform: 'twitch', user: 'TestViewer', amount: 500, display: '500 bits', message: 'Here are some bits' },
+            { kind: 'raid', platform: 'twitch', user: 'TestViewer', count: 42 },
+            { kind: 'donation', platform: 'streamlabs', user: 'TestViewer', amount: 5, currency: 'USD', display: '$5.00', message: 'For the server PC!' },
+            { kind: 'member', platform: 'youtube', user: 'TestViewer' },
+            { kind: 'superchat', platform: 'youtube', user: 'TestViewer', amount: 10, currency: 'USD', display: '$10.00', message: 'Great stream' },
+            { kind: 'subscriber', platform: 'youtube', user: 'New subscriber' },
+          ];
+          rt.testIdx = ((rt.testIdx ?? -1) + 1) % tests.length;
+          rt.enqueue && rt.enqueue({ amount: 0, count: 0, months: 0, message: '', ...tests[rt.testIdx] }, true);
+        } },
       ],
       mountKey: (el) => 'alerts:' + (el.props.media || '').length,
       async mount(el, rt) {
         rt.queue = [];
         rt.current = null;
-        rt.enqueue = (a) => rt.queue.push(a);
-        const off = window.Studio.hubLink.on('follow', (e) => rt.enqueue({ user: e.user }));
+        const p = el.props;
+        const allowed = (e) => {
+          switch (e.kind) {
+            case 'follow': return p.onFollow !== false;
+            case 'sub': case 'resub': return p.onSub !== false;
+            case 'giftsub': return p.onGift !== false;
+            case 'bits': return p.onBits !== false && (e.amount || 0) >= (+p.minBits || 1);
+            case 'raid': return p.onRaid !== false;
+            case 'donation': return p.onDonation !== false && (e.amount || 0) >= (+p.minDonation || 0);
+            case 'member': return p.onMember !== false;
+            case 'superchat': return p.onSuperchat !== false;
+            case 'subscriber': return p.onSubscriber !== false;
+            default: return false;
+          }
+        };
+        rt.enqueue = (e, force) => { if (force || allowed(e)) rt.queue.push(e); };
+        const off = window.Studio.events.on((e) => rt.enqueue(e));
         let detach = () => {};
         if (el.props.media) {
           const img = new Image();
@@ -491,22 +547,45 @@
         if (!p.showCard) { ctx.shadowColor = 'rgba(0,0,0,0.75)'; ctx.shadowBlur = 12; ctx.shadowOffsetY = 2; }
         const big = Math.min(ch * 0.3, tw / 13);
         ctx.font = `800 ${big}px "${p.font}"`;
-        ctx.fillText(p.followText.replace(/\{user\}/g, rt.current.user), tx + tw / 2, ch * 0.42, tw - 30);
+        const ev = rt.current;
+        const tplKey = { follow: 'followText', sub: 'tplSub', resub: 'tplResub', giftsub: 'tplGift', bits: 'tplBits', raid: 'tplRaid', donation: 'tplDonation', member: 'tplMember', superchat: 'tplSuperchat', subscriber: 'tplSubscriber' }[ev.kind] || 'followText';
+        const platName = { twitch: 'Twitch', youtube: 'YouTube', streamlabs: 'Streamlabs', streamelements: 'StreamElements', onlinebroadcast: 'OnlineBroadcast' }[ev.platform] || ev.platform || '';
+        const fill = (tpl) => String(tpl || '')
+          .replace(/\{user\}/g, ev.user || 'Someone')
+          .replace(/\{amount\}/g, ev.display || (ev.amount != null ? String(ev.amount) : ''))
+          .replace(/\{months\}/g, String(ev.months || 1)).replace(/\{count\}/g, String(ev.count || 1)).replace(/\{platform\}/g, platName)
+          .replace(/\s+/g, ' ').trim();
+        ctx.fillText(fill(p[tplKey] || p.followText), tx + tw / 2, ch * 0.42, tw - 30);
         ctx.font = `500 ${big * 0.5}px "${p.font}"`; ctx.globalAlpha *= 0.9;
-        ctx.fillText(p.subText.replace(/\{user\}/g, rt.current.user), tx + tw / 2, ch * 0.7, tw - 30);
+        ctx.fillText(ev.message ? `"${ev.message}"` : fill(p.subText), tx + tw / 2, ch * 0.7, tw - 30);
         ctx.restore();
+        // platform badge in the top-right corner of the card
+        if (p.showBadge !== false && ev.platform && PLATFORM_BADGES[ev.platform]) {
+          const [bg, mono] = PLATFORM_BADGES[ev.platform];
+          const bs = Math.max(22, ch * 0.2), bx = el.w - bs - ch * 0.08, by = cy + ch * 0.08;
+          ctx.fillStyle = bg; rr(ctx, bx, by, bs, bs, bs * 0.28); ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.lineWidth = 1; rr(ctx, bx, by, bs, bs, bs * 0.28); ctx.stroke();
+          ctx.fillStyle = ['onlinebroadcast', 'streamlabs'].includes(ev.platform) ? '#1c1c1e' : '#fff';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = `800 ${bs * 0.42}px "${p.font}"`;
+          ctx.fillText(mono, bx + bs / 2, by + bs / 2 + 1);
+        }
         ctx.restore();
       },
     },
 
     goal: {
       label: 'Goal bar', size: [800, 110], cat: 'Interactive',
-      defaults: { title: 'Follower goal', current: 0, target: 100, auto: true, barColor: '#c7c7cc', bgColor: '#1c1c21', textColor: '#ffffff', font: 'Segoe UI Variable Display' },
+      defaults: { title: 'Follower goal', track: 'followers', current: 0, target: 100, extra: 0, useSourceGoal: true, barColor: '#c7c7cc', bgColor: '#1c1c21', textColor: '#ffffff', font: 'Segoe UI Variable Display' },
       fields: [
         { key: 'title', label: 'Title', type: 'text' },
-        { key: 'auto', label: 'Use OnlineBroadcast follower count', type: 'checkbox' },
-        { key: 'current', label: 'Current', type: 'number', min: 0 },
+        { key: 'track', label: 'Track', type: 'select', options: [
+          ['followers', 'OnlineBroadcast followers'], ['manual', 'Manual (type the number)'],
+          ['pages', 'Money: fundraiser pages (GoFundMe etc.)'], ['paypal', 'Money: PayPal received'], ['custom', 'Money: custom server / URL'], ['all', 'Money: all three combined'],
+        ], hint: 'Money sources are set up in Settings ? Goal funding.' },
+        { key: 'current', label: 'Current (manual)', type: 'number', min: 0 },
+        { key: 'extra', label: 'Add to money total (raised elsewhere)', type: 'number', min: 0, step: 0.5 },
         { key: 'target', label: 'Target', type: 'number', min: 1 },
+        { key: 'useSourceGoal', label: "Use the source's own goal if it has one", type: 'checkbox' },
         { key: 'barColor', label: 'Bar color', type: 'color' },
         { key: 'bgColor', label: 'Track color', type: 'color' },
         { key: 'textColor', label: 'Text color', type: 'color' },
@@ -514,8 +593,18 @@
       ],
       draw(ctx, el, rt) {
         const p = el.props;
-        const cur = p.auto && window.Studio.hubInfo ? window.Studio.hubInfo.followers : +p.current;
-        const pct = Math.max(0, Math.min(1, cur / Math.max(1, p.target)));
+        const track = p.track || (p.auto === false ? 'manual' : 'followers');
+        let cur = +p.current || 0, target = +p.target || 1, label;
+        if (track === 'followers') { cur = window.Studio.hubInfo ? window.Studio.hubInfo.followers : 0; label = `${cur} / ${target}`; }
+        else if (track === 'manual') label = `${cur} / ${target}`;
+        else {
+          const f = window.Studio.fundTotal(track);
+          cur = +(f.total + (+p.extra || 0)).toFixed(2);
+          if (p.useSourceGoal !== false && f.target) target = f.target;
+          const fmt = (v) => { try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: f.currency || 'USD', maximumFractionDigits: v % 1 ? 2 : 0 }).format(v); } catch { return '$' + v; } };
+          label = f.found || p.extra ? `${fmt(cur)} / ${fmt(target)}` : 'Not connected';
+        }
+        const pct = Math.max(0, Math.min(1, cur / Math.max(1, target)));
         rt.shown = rt.shown == null ? pct : rt.shown + (pct - rt.shown) * 0.08;
         const r = el.h / 2;
         ctx.fillStyle = p.bgColor; rr(ctx, 0, 0, el.w, el.h, r); ctx.fill();
@@ -530,7 +619,7 @@
         ctx.font = `700 ${el.h * 0.36}px "${p.font}"`; ctx.textAlign = 'left';
         ctx.fillText(p.title, r * 0.7, el.h / 2, el.w * 0.6);
         ctx.textAlign = 'right';
-        ctx.fillText(`${cur} / ${p.target}`, el.w - r * 0.7, el.h / 2);
+        ctx.fillText(label, el.w - r * 0.7, el.h / 2);
       },
     },
 
@@ -700,6 +789,7 @@
   const PLATFORM_BADGES = {
     twitch: ['#9146ff', 'Tw'], youtube: ['#ff0033', 'YT'], tiktok: ['#18181b', 'Tk'], kick: ['#3ccf0e', 'K'], x: ['#111111', 'X'], twitter: ['#111111', 'X'],
     instagram: ['#e1306c', 'IG'], discord: ['#5865f2', 'D'], facebook: ['#1877f2', 'f'], onlinebroadcast: ['#d8d8de', 'OB'], web: ['#3a3a40', 'W'],
+    streamlabs: ['#80f5d2', 'SL'], streamelements: ['#2c46e8', 'SE'],
   };
   const starPath = new Path2D('M0 -10 L2.9 -3.1 L10 -3.1 L4.3 1.4 L6.5 8.5 L0 4.2 L-6.5 8.5 L-4.3 1.4 L-10 -3.1 L-2.9 -3.1 Z');
 
@@ -960,7 +1050,7 @@
       ],
       mountKey: () => 'follower',
       mount(el, rt) {
-        rt.cleanup = window.Studio.hubLink.on('follow', (e) => { el.props.last = e.user; rt.flash = performance.now(); window.Studio.save && window.Studio.save(); });
+        rt.cleanup = window.Studio.events.on((e) => { if (e.kind !== 'follow') return; el.props.last = e.user; rt.flash = performance.now(); window.Studio.save && window.Studio.save(); });
       },
       draw(ctx, el, rt, now) {
         const p = el.props, h = el.h;

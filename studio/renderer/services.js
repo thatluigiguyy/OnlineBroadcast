@@ -6,11 +6,33 @@
 (function () {
   const Studio = (window.Studio = {
     editing: true,   // true = draw editor-only placeholders
+    noMedia: new URLSearchParams(location.search).has('nomedia'), // test mode: never open mic/camera
     liveSince: 0,
     hubInfo: null,  // { followers, viewers, live }
     audioOut: null,  // set by app: AudioNode that feeds the stream mix
     audioCtx: null,
   });
+
+  // ---------- alert events from every connected platform ----------
+  // ev = { id, kind, platform, user, amount, currency, display, count, months, message }
+  const evListeners = new Set();
+  Studio.events = {
+    on(fn) { evListeners.add(fn); return () => evListeners.delete(fn); },
+    emit(ev) { evListeners.forEach((f) => { try { f(ev); } catch (e) { console.error(e); } }); },
+  };
+
+  // ---------- goal money totals (fundraiser pages, PayPal, custom server/URL) ----------
+  Studio.funds = {}; // id -> { source, total, currency, target, label }
+  /** source: 'pages' | 'paypal' | 'custom' | 'all' -> { total, currency, target } */
+  Studio.fundTotal = (source) => {
+    let total = 0, currency = 'USD', target, found = false;
+    for (const f of Object.values(Studio.funds)) {
+      if (source !== 'all' && f.source !== source) continue;
+      total += f.total || 0; currency = f.currency || currency; found = true;
+      if (f.target && !target) target = f.target;
+    }
+    return { total: +total.toFixed(2), currency, target, found };
+  };
 
   // ---------- Twitch chat ----------
   const twitch = {}; // channel -> { ws, listeners:Set }
@@ -80,7 +102,10 @@
       ws.onmessage = (ev) => {
         let m; try { m = JSON.parse(ev.data); } catch { return; }
         if (m.type === 'chat') this.emit('chat', { name: m.user, color: m.color, text: m.text });
-        else if (m.type === 'follow') { this.emit('follow', { user: m.user }); if (Studio.hubInfo) Studio.hubInfo.followers++; }
+        else if (m.type === 'follow') {
+          this.emit('follow', { user: m.user }); if (Studio.hubInfo) Studio.hubInfo.followers++;
+          Studio.events.emit({ id: 'ob:' + Date.now() + m.user, kind: 'follow', platform: 'onlinebroadcast', user: m.user, amount: 0, count: 0, months: 0, message: '' });
+        }
         else if (m.type === 'viewers' && Studio.hubInfo) Studio.hubInfo.viewers = m.count;
       };
       ws.onclose = () => { this.ws = null; this.setStatus('error'); this.timer = setTimeout(() => this.connect(), 4000); };
@@ -156,6 +181,10 @@
   const browserSinks = new Map(); // id -> (frame) => void
   Studio.onBrowserFrame = (id, fn) => { browserSinks.set(id, fn); return () => browserSinks.delete(id); };
   if (window.studioApi) {
+    window.studioApi.on('integration:event', (ev) => Studio.events.emit(ev));
+    window.studioApi.on('integration:fund', (fd) => { Studio.funds[fd.id] = fd; });
+    window.studioApi.on('integration:fund-reset', () => { Studio.funds = {}; });
+    window.studioApi.integrationsFunds().then((all) => { Object.assign(Studio.funds, all || {}); }).catch(() => {});
     window.studioApi.on('browser:frame', (f) => { const fn = browserSinks.get(f.id); if (fn) fn(f); });
     window.studioApi.on('browser:error', (f) => { const fn = browserSinks.get(f.id); if (fn) fn({ error: f.error }); });
   }

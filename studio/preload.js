@@ -11,6 +11,11 @@ contextBridge.exposeInMainWorld('studioApi', {
   paths: () => ipcRenderer.invoke('app:paths'),
   open: (p) => ipcRenderer.invoke('shell:open', p),
   makeQr: (text, opts) => ipcRenderer.invoke('qr:make', text, opts),
+  integrationsConfigure: (cfg) => ipcRenderer.invoke('integrations:configure', cfg),
+  integrationsStatuses: () => ipcRenderer.invoke('integrations:statuses'),
+  integrationsFunds: () => ipcRenderer.invoke('integrations:funds'),
+  twitchDeviceStart: (clientId) => ipcRenderer.invoke('twitch:deviceStart', clientId),
+  twitchDevicePoll: (clientId, code) => ipcRenderer.invoke('twitch:devicePoll', clientId, code),
   browserOpen: (id, opts) => ipcRenderer.invoke('browser:open', id, opts),
   browserClose: (id) => ipcRenderer.invoke('browser:close', id),
   browserReload: (id) => ipcRenderer.invoke('browser:reload', id),
@@ -18,7 +23,7 @@ contextBridge.exposeInMainWorld('studioApi', {
   stopStream: () => ipcRenderer.invoke('stream:stop'),
   sendChunk: (buf) => ipcRenderer.send('stream:chunk', buf),
   on: (channel, fn) => {
-    const allowed = ['stream:stats', 'stream:log', 'stream:ended', 'browser:frame', 'browser:error'];
+    const allowed = ['stream:stats', 'stream:log', 'stream:ended', 'browser:frame', 'browser:error', 'integration:event', 'integration:status', 'integration:tokens', 'integration:fund', 'integration:fund-reset'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },
