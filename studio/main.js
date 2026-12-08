@@ -394,9 +394,14 @@ async function runSelfTest() {
     await js(`document.getElementById('alertsHead').scrollIntoView()`);
     await wait(400);
     fs.writeFileSync(path.join(SELFTEST, 'settings-alerts.png'), (await win.webContents.capturePage()).toPNG());
-    await js(`document.getElementById('fundsHead').scrollIntoView()`);
-    await wait(400);
+    const scrollTo = (id, extra = 0) => js(`(() => { const el = document.getElementById('${id}'), card = el.closest('.modal-card');
+      card.scrollTop += el.getBoundingClientRect().top - card.getBoundingClientRect().top - 10 + ${extra}; return card.scrollTop; })()`);
+    logs.push('funds scroll: ' + await scrollTo('fundsHead'));
+    await wait(500);
     fs.writeFileSync(path.join(SELFTEST, 'settings-funds.png'), (await win.webContents.capturePage()).toPNG());
+    await scrollTo('fundsHead', 700);
+    await wait(500);
+    fs.writeFileSync(path.join(SELFTEST, 'settings-funds2.png'), (await win.webContents.capturePage()).toPNG());
     await js(`document.getElementById('modal').classList.add('hidden')`);
     await js(`(() => { const S = window.__studio; S.switchScene(S.data.scenes[0].id); S.data.scenes = S.data.scenes.filter(s => s.id !== 'altest'); S.syncMounts(); })()`);
     logs.push('alerts test done');

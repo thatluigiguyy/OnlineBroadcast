@@ -580,7 +580,9 @@
         { key: 'title', label: 'Title', type: 'text' },
         { key: 'track', label: 'Track', type: 'select', options: [
           ['followers', 'OnlineBroadcast followers'], ['manual', 'Manual (type the number)'],
-          ['pages', 'Money: fundraiser pages (GoFundMe etc.)'], ['paypal', 'Money: PayPal received'], ['custom', 'Money: custom server / URL'], ['all', 'Money: all three combined'],
+          ['kofi', 'Money: Ko-fi goal'], ['bmac', 'Money: Buy Me a Coffee'], ['patreon', 'Money: Patreon (monthly)'], ['ghsponsors', 'Money: GitHub Sponsors (monthly)'],
+          ['kickstarter', 'Money: Kickstarter'], ['indiegogo', 'Money: Indiegogo'], ['tiltify', 'Money: Tiltify'], ['givebutter', 'Money: Givebutter'],
+          ['pages', 'Money: GoFundMe & other pages'], ['paypal', 'Money: PayPal received'], ['custom', 'Money: custom server / URL'], ['all', 'Money: all sources combined'],
         ], hint: 'Money sources are set up in Settings ? Goal funding.' },
         { key: 'current', label: 'Current (manual)', type: 'number', min: 0 },
         { key: 'extra', label: 'Add to money total (raised elsewhere)', type: 'number', min: 0, step: 0.5 },

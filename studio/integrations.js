@@ -190,6 +190,38 @@ function extractRaised(html) {
   for (const re of patterns) { const m = html.match(re); if (m) return num(m[1]); }
   return null;
 }
+const firstNum = (html, res) => { for (const re of res) { const m = html.match(re); if (m) return num(m[1]); } return undefined; };
+const firstStr = (html, res) => { for (const re of res) { const m = html.match(re); if (m) return m[1]; } return undefined; };
+/** Reads { total, target, currency } from a fundraising page. kind: generic | kofi | kickstarter | indiegogo */
+function extractPage(html, kind = 'generic') {
+  if (kind === 'kickstarter') {
+    const total = firstNum(html, [/data-pledged="([\d.]+)"/i, /"pledged"\s*:\s*"?([\d.]+)/i, /"usd_pledged"\s*:\s*"?([\d.]+)/i]);
+    if (total == null) return null;
+    return { total, target: firstNum(html, [/data-goal="([\d.]+)"/i, /"goal"\s*:\s*"?([\d.]+)/i]), currency: firstStr(html, [/data-currency="([A-Z]{3})"/, /"currency"\s*:\s*"([A-Z]{3})"/]) };
+  }
+  if (kind === 'indiegogo') {
+    const total = firstNum(html, [/"funds_raised_amount"\s*:\s*"?([\d.]+)/i, /"collected_funds"\s*:\s*"?([\d.]+)/i, /"raised_amount"\s*:\s*"?([\d.]+)/i]);
+    if (total == null) return null;
+    return { total, target: firstNum(html, [/"goal"\s*:\s*"?([\d.]+)/i, /"funding_goal"\s*:\s*"?([\d.]+)/i]), currency: firstStr(html, [/"currency_code"\s*:\s*"([A-Z]{3})"/, /"currency"\s*:\s*"([A-Z]{3})"/]) };
+  }
+  if (kind === 'kofi') {
+    // Ko-fi only shows money totals when a goal is turned on for the page
+    let total = firstNum(html, [/"goalRaised"\s*:\s*"?([\d.]+)/i, /"raisedAmount"\s*:\s*"?([\d.]+)/i, /data-goal-raised="([\d.]+)"/i]);
+    let target = firstNum(html, [/"goalAmount"\s*:\s*"?([\d.]+)/i, /"goalTarget"\s*:\s*"?([\d.]+)/i, /data-goal-target="([\d.]+)"/i]);
+    const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    if (total == null) {
+      const m = text.match(/[$£€]\s?([\d,]+(?:\.\d{1,2})?)\s*(?:raised\s*)?of\s*(?:a\s*)?[$£€]\s?([\d,]+(?:\.\d{1,2})?)\s*goal/i);
+      if (m) { total = num(m[1]); target = num(m[2]); }
+    }
+    if (total == null) {
+      const m = text.match(/(\d{1,3}(?:\.\d+)?)\s*%\s*of\s*(?:a\s*)?[$£€]\s?([\d,]+(?:\.\d{1,2})?)\s*goal/i);
+      if (m) { target = num(m[2]); total = +(num(m[1]) / 100 * target).toFixed(2); }
+    }
+    return total == null ? null : { total, target, currency: text.includes('£') ? 'GBP' : text.includes('€') ? 'EUR' : 'USD' };
+  }
+  const total = extractRaised(html);
+  return total == null ? null : { total, target: firstNum(html, [/"goalAmount"\s*:\s*\{[^}]*?"amount"\s*:\s*"?([\d.]+)/i, /"goal_amount"\s*:\s*"?([\d.]+)/i]) };
+}
 
 // ======================================================================
 class Integrations extends EventEmitter {
@@ -233,8 +265,17 @@ class Integrations extends EventEmitter {
     if (c.streamlabsSecret) add(() => this.startStreamlabs());
     if (c.streamelementsSecret) add(() => this.startStreamElements());
     if (c.paypalClientId && c.paypalSecret) add(() => this.startPayPal());
-    const pages = String(c.fundraiserUrls || '').split(/\s+/).filter((u) => /^https?:\/\//.test(u));
+    const isUrl = (u) => /^https?:\/\//.test(String(u || '').trim());
+    const pages = String(c.fundraiserUrls || '').split(/\s+/).filter(isUrl).map((url) => ({ url, kind: 'generic', source: 'pages' }));
+    if (isUrl(c.kofiUrl)) pages.push({ url: c.kofiUrl.trim(), kind: 'kofi', source: 'kofi' });
+    if (isUrl(c.kickstarterUrl)) pages.push({ url: c.kickstarterUrl.trim(), kind: 'kickstarter', source: 'kickstarter' });
+    if (isUrl(c.indiegogoUrl)) pages.push({ url: c.indiegogoUrl.trim(), kind: 'indiegogo', source: 'indiegogo' });
     if (pages.length) add(() => this.startPageWatch(pages));
+    if (c.bmacSecret) add(() => this.startBuyMeACoffee());
+    if (c.patreonSecret) add(() => this.startPatreon());
+    if (c.ghSponsorsSecret) add(() => this.startGithubSponsors());
+    if (c.tiltifyClientId && c.tiltifySecret && c.tiltifyCampaign) add(() => this.startTiltify());
+    if (c.givebutterSecret && c.givebutterCampaign) add(() => this.startGivebutter());
     if (c.customWsUrl) add(() => this.startCustomWs(c.customWsUrl));
     if (c.customPollUrl) add(() => this.startCustomPoll(c.customPollUrl));
     if (c.webhookEnabled) add(() => this.startWebhook());
@@ -476,29 +517,149 @@ class Integrations extends EventEmitter {
   }
 
   // ---- fundraiser pages ----
-  startPageWatch(urls) {
+  startPageWatch(items) {
     let closed = false, timer;
-    const last = new Map();
+    const sources = [...new Set(items.map((i) => i.source))];
     const loop = async () => {
       if (closed) return;
-      const notes = [];
-      for (const url of urls) {
+      const notes = {}; const bad = {};
+      for (const it of items) {
+        const host = (() => { try { return new URL(it.url).hostname.replace(/^www\./, ''); } catch { return it.url; } })();
+        (notes[it.source] = notes[it.source] || []);
         try {
-          const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' + UA, Accept: 'text/html,application/json' } });
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          const amount = extractRaised(await r.text());
-          if (amount == null) throw new Error('could not find the raised total');
-          last.set(url, amount);
-          this.fund('page:' + url, 'pages', { total: amount, label: new URL(url).hostname.replace(/^www\./, '') });
-          notes.push(`${new URL(url).hostname.replace(/^www\./, '')}: ${money(amount, 'USD')} raised`);
-        } catch (e) { notes.push(`${url.slice(0, 40)}… ${e.message}`); }
+          const r = await fetch(it.url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' + UA, Accept: 'text/html,application/json' } });
+          if (!r.ok) throw new Error(r.status === 403 ? 'the site blocked the check (403)' : `HTTP ${r.status}`);
+          const got = extractPage(await r.text(), it.kind);
+          if (!got) throw new Error(it.kind === 'kofi' ? 'no goal found - turn on a goal on your Ko-fi page' : 'could not find the raised total');
+          this.fund('page:' + it.url, it.source, { total: got.total, target: got.target, currency: got.currency || 'USD', label: host });
+          notes[it.source].push(`${host}: ${money(got.total, got.currency || 'USD')}${got.target ? ' of ' + money(got.target, got.currency || 'USD') : ''}`);
+        } catch (e) { bad[it.source] = true; notes[it.source].push(`${host}: ${e.message}`); }
       }
-      this.status('pages', notes.every((n) => /raised$/.test(n)) ? 'connected' : 'error', notes.join(' · '));
+      for (const src of sources) this.status(src, bad[src] ? 'error' : 'connected', (notes[src] || []).join(' · ') + ' (checked every minute)');
       timer = setTimeout(loop, 60000);
     };
-    this.status('pages', 'connecting');
+    for (const src of sources) this.status(src, 'connecting');
     loop();
     return () => { closed = true; clearTimeout(timer); };
+  }
+
+  // ---- helper for API sources that report a total on a timer ----
+  pollFund(id, source, everyMs, fetchTotal) {
+    let closed = false, timer;
+    const loop = async () => {
+      if (closed) return;
+      try {
+        const r = await fetchTotal();
+        this.fund(id, source, { total: +(+r.total || 0).toFixed(2), target: r.target, currency: r.currency || 'USD', label: r.label });
+        this.status(source, 'connected', r.detail || money(r.total, r.currency || 'USD'));
+      } catch (e) { this.status(source, 'error', e.message); }
+      timer = setTimeout(loop, everyMs);
+    };
+    this.status(source, 'connecting');
+    loop();
+    return () => { closed = true; clearTimeout(timer); };
+  }
+  async getJson(url, opts = {}, what = 'request') {
+    const r = await fetch(url, { ...opts, headers: { 'User-Agent': UA, Accept: 'application/json', ...(opts.headers || {}) } });
+    const text = await r.text();
+    let j; try { j = JSON.parse(text); } catch { j = null; }
+    if (r.status === 401 || r.status === 403) throw new Error(`${what}: the token was rejected`);
+    if (!r.ok) throw new Error(`${what}: ${(j && (j.message || j.error || (j.errors && j.errors[0] && (j.errors[0].detail || j.errors[0].message)))) || 'HTTP ' + r.status}`);
+    return j;
+  }
+
+  // ---- Buy Me a Coffee: one-time supports (+ shop extras) since a date ----
+  startBuyMeACoffee() {
+    const c = this.cfg, auth = { Authorization: `Bearer ${c.bmacSecret}` };
+    const since = c.bmacSince && !isNaN(Date.parse(c.bmacSince)) ? Date.parse(c.bmacSince) : 0;
+    const sumPages = async (path, amountOf, dateOf) => {
+      let total = 0, n = 0, currency;
+      for (let page = 1, last = 1; page <= last && page <= 50; page++) {
+        const j = await this.getJson(`https://developers.buymeacoffee.com/api/v1/${path}?page=${page}`, { headers: auth }, 'Buy Me a Coffee');
+        last = j.last_page || 1;
+        for (const it of j.data || []) {
+          const t = Date.parse(dateOf(it) || '');
+          if (since && t && t < since) continue;
+          total += amountOf(it); n++; currency = currency || it.support_currency || it.currency;
+        }
+      }
+      return { total, n, currency };
+    };
+    return this.pollFund('bmac', 'bmac', 5 * 60000, async () => {
+      const sup = await sumPages('supporters', (s) => num(s.support_coffee_price) * (num(s.support_coffees) || 1), (s) => s.support_created_on);
+      let ext = { total: 0, n: 0 };
+      if (c.bmacExtras) ext = await sumPages('extras', (e) => num(e.purchase_amount ?? e.purchased_amount ?? e.amount), (e) => e.purchased_on || e.created_at).catch(() => ext);
+      const total = sup.total + ext.total, currency = sup.currency || 'USD';
+      return { total, currency, label: 'Buy Me a Coffee', detail: `${money(total, currency)} from ${sup.n + ext.n} supports${since ? ' since ' + new Date(since).toLocaleDateString() : ''}` };
+    });
+  }
+
+  // ---- Patreon: current monthly pledges of active patrons ----
+  startPatreon() {
+    const auth = { Authorization: `Bearer ${this.cfg.patreonSecret}` };
+    return this.pollFund('patreon', 'patreon', 10 * 60000, async () => {
+      const camps = await this.getJson('https://www.patreon.com/api/oauth2/v2/campaigns?fields%5Bcampaign%5D=patron_count,creation_name', { headers: auth }, 'Patreon');
+      const camp = camps.data && camps.data[0];
+      if (!camp) throw new Error('Patreon: no campaign found for this token');
+      let cents = 0, patrons = 0;
+      let url = `https://www.patreon.com/api/oauth2/v2/campaigns/${camp.id}/members?fields%5Bmember%5D=currently_entitled_amount_cents,patron_status&page%5Bcount%5D=500`;
+      for (let i = 0; url && i < 40; i++) {
+        const j = await this.getJson(url, { headers: auth }, 'Patreon');
+        for (const m of j.data || []) if (m.attributes && m.attributes.patron_status === 'active_patron') { cents += m.attributes.currently_entitled_amount_cents || 0; patrons++; }
+        url = j.links && j.links.next;
+      }
+      return { total: cents / 100, currency: 'USD', label: 'Patreon', detail: `${money(cents / 100, 'USD')} per month from ${patrons} active patrons` };
+    });
+  }
+
+  // ---- GitHub Sponsors: estimated monthly sponsorship ----
+  startGithubSponsors() {
+    return this.pollFund('ghsponsors', 'ghsponsors', 10 * 60000, async () => {
+      const j = await this.getJson('https://api.github.com/graphql', {
+        method: 'POST', headers: { Authorization: `Bearer ${this.cfg.ghSponsorsSecret}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: '{ viewer { login monthlyEstimatedSponsorsIncomeInCents sponsors { totalCount } } }' }),
+      }, 'GitHub Sponsors');
+      if (j.errors && j.errors.length) throw new Error('GitHub Sponsors: ' + j.errors[0].message);
+      const v = j.data.viewer;
+      const total = (v.monthlyEstimatedSponsorsIncomeInCents || 0) / 100;
+      return { total, currency: 'USD', label: 'GitHub Sponsors', detail: `${v.login}: ${money(total, 'USD')} per month from ${v.sponsors.totalCount} sponsors` };
+    });
+  }
+
+  // ---- Tiltify (charity streams): campaign amount raised + goal ----
+  startTiltify() {
+    const c = this.cfg;
+    let token = null, tokenExp = 0;
+    const auth = async () => {
+      if (token && Date.now() < tokenExp) return token;
+      const j = await this.getJson('https://v5api.tiltify.com/oauth/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client_id: c.tiltifyClientId, client_secret: c.tiltifySecret, grant_type: 'client_credentials', scope: 'public' }) }, 'Tiltify');
+      token = j.access_token; tokenExp = Date.now() + ((j.expires_in || 3600) - 60) * 1000;
+      return token;
+    };
+    const campaignPath = () => {
+      const v = String(c.tiltifyCampaign).trim();
+      const m = v.match(/tiltify\.com\/@([^/]+)\/([^/?#]+)/i);
+      return m ? `campaigns/by/slugs/${m[1]}/${m[2]}` : `campaigns/${encodeURIComponent(v)}`;
+    };
+    return this.pollFund('tiltify', 'tiltify', 2 * 60000, async () => {
+      const t = await auth();
+      const j = await this.getJson(`https://v5api.tiltify.com/api/public/${campaignPath()}`, { headers: { Authorization: `Bearer ${t}` } }, 'Tiltify');
+      const d = j.data || {};
+      const total = num(d.amount_raised && d.amount_raised.value), target = d.goal ? num(d.goal.value) : undefined;
+      const currency = (d.amount_raised && d.amount_raised.currency) || 'USD';
+      return { total, target, currency, label: d.name || 'Tiltify', detail: `${d.name || 'Campaign'}: ${money(total, currency)}${target ? ' of ' + money(target, currency) : ''}` };
+    });
+  }
+
+  // ---- Givebutter: campaign raised + goal ----
+  startGivebutter() {
+    const c = this.cfg;
+    return this.pollFund('givebutter', 'givebutter', 2 * 60000, async () => {
+      const j = await this.getJson(`https://api.givebutter.com/v1/campaigns/${encodeURIComponent(String(c.givebutterCampaign).trim())}`, { headers: { Authorization: `Bearer ${c.givebutterSecret}` } }, 'Givebutter');
+      const d = j.data || j;
+      const total = num(d.raised), target = d.goal ? num(d.goal) : undefined, currency = d.currency || 'USD';
+      return { total, target, currency, label: d.title || 'Givebutter', detail: `${d.title || 'Campaign'}: ${money(total, currency)}${target ? ' of ' + money(target, currency) : ''}` };
+    });
   }
 
   // ---- custom WebSocket ----
@@ -572,4 +733,4 @@ class Integrations extends EventEmitter {
   }
 }
 
-module.exports = { Integrations, twitchDeviceStart, twitchDevicePoll, TWITCH_SCOPES, _test: { parseFund, makeTwitchIrcParser, mapEventSub, mapYouTubeMessage, mapStreamlabs, mapStreamElements, fromCustom, extractRaised } };
+module.exports = { Integrations, twitchDeviceStart, twitchDevicePoll, TWITCH_SCOPES, _test: { parseFund, extractPage, makeTwitchIrcParser, mapEventSub, mapYouTubeMessage, mapStreamlabs, mapStreamElements, fromCustom, extractRaised } };
