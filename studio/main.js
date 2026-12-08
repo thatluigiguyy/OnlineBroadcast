@@ -168,9 +168,12 @@ ipcMain.handle('stream:start', async (_e, cfg) => {
     '-i', 'pipe:0',
     '-map', '0:v:0', '-map', '0:a:0?',
     ...encoderArgs(cfg),
-    '-pix_fmt', 'yuv420p', '-r', String(cfg.fps), '-vf', `scale=${cfg.width}:${cfg.height}`,
-    // resync audio: fills tiny timing gaps / trims drift so audio stays smooth and in sync
-    '-af', 'aresample=async=1000:first_pts=0',
+    '-pix_fmt', /qsv|amf/.test(cfg.encoder) ? 'nv12' : 'yuv420p', '-r', String(cfg.fps), '-vf', `scale=${cfg.width}:${cfg.height}`,
+    // Audio timeline = sample count. The recorder's audio timestamps wobble (especially
+    // right after Go Live), and anything that "fixes" them fills the wobble with silence,
+    // which was heard as play-stop-play-stop. The samples themselves are continuous, so
+    // numbering them in order gives smooth, gap-free audio.
+    '-af', 'asetpts=N/SR/TB',
     '-c:a', 'aac', '-b:a', `${cfg.audioBitrate || 160}k`, '-ar', '48000', '-ac', '2',
     '-flags', '+global_header',
     '-f', 'tee', outputs.map((o) => o.spec).join('|'),
