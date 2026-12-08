@@ -1255,4 +1255,6 @@
   };
   for (const [k, t] of Object.entries(TYPES)) { t.icon = k; t.desc = t.desc || DESC[k]; } // icon names live in icons.js
   window.ElementTypes = TYPES;
+  // shared drawing helpers for the element packs (pack-*.js)
+  window.ElementKit = { rr, drawFit, wrap, fmtDur, vars, glassCard, shade, ease3, placeholder, FONTS, heartPath, starPath, PLATFORM_BADGES, chatFields };
 })();

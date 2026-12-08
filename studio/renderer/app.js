@@ -35,6 +35,7 @@
         width: 1920, height: 1080, fps: 30, bitrate: 6000, encoder: 'libx264', x264Preset: 'veryfast', audioBitrate: 160,
         record: false, recordPath: '', hubServer: 'http://localhost:8080', hubChannel: '',
         micId: 'default', micGain: 1, micMuted: false, noiseSuppression: true, deskEnabled: true, deskGain: 1, deskMuted: false,
+        appAudio: [], // [{ id, exe, name, gain, muted }] - per-app sound sources
       },
       destinations: [
         { id: uid(), platform: 'twitch', server: PLATFORMS.twitch.server, key: '', enabled: false },
@@ -470,13 +471,35 @@
     scene().elements.push(c); mount(c); select(c.id); save();
   }
 
+  // Add-element browser: search box + category chips (there are 100+ element types).
+  const CAT_ORDER = ['Sources', 'Audio', 'Text', 'Interactive', 'Overlays', 'Clocks & Timers', 'Backgrounds', 'Frames & Borders', 'Effects', 'Shapes & Decor', 'Visualizers', 'Info & Stats', 'Labels & Badges', 'Screens'];
   $('#addElement').onclick = () => {
-    const cats = {};
-    for (const [k, t] of Object.entries(T)) (cats[t.cat] = cats[t.cat] || []).push([k, t]);
+    const all = Object.entries(T).filter(([, t]) => !t.hidden);
+    const items = [...all.map(([k, t]) => ({ k, t, cat: t.cat, label: t.label, desc: t.desc || '' })),
+      { k: '@appaudio', cat: 'Audio', label: 'Application audio', desc: 'One app\'s sound on stream, like only Spotify or your game', special: true }];
+    const cats = [...new Set(items.map((i) => i.cat))].sort((a, b) => ((CAT_ORDER.indexOf(a) + 1) || 99) - ((CAT_ORDER.indexOf(b) + 1) || 99));
+    let q = '', cat = 'All';
+    const list = h('div', { class: 'add-list' }), count = h('span', { class: 'add-count' });
+    const chips = h('div', { class: 'cat-chips' });
+    const card = (it) => h('div', { class: 'type-card', onclick: () => { closeModal(); if (it.special) openAppAudioPicker(); else addElement(it.k); } },
+      it.special ? (() => { const d = h('span', { class: 'type-tile cat-Audio' }); d.appendChild(I('speaker', 19)); return d; })() : tile(it.k, 19),
+      h('div', {}, h('div', { class: 'nm' }, it.label), h('div', { class: 'ds' }, it.desc)));
+    const render = () => {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const shown = items.filter((it) => (cat === 'All' || it.cat === cat) && words.every((w) => (it.label + ' ' + it.desc + ' ' + it.cat).toLowerCase().includes(w)));
+      count.textContent = `${shown.length} of ${items.length}`;
+      chips.replaceChildren(...['All', ...cats].map((c) => h('button', { class: 'cat-chip' + (c === cat ? ' on' : ''), onclick: () => { cat = c; render(); } }, c)));
+      list.replaceChildren();
+      if (!shown.length) { list.append(h('div', { class: 'add-empty' }, 'Nothing matches that search.')); return; }
+      for (const c of cats) {
+        const inCat = shown.filter((it) => it.cat === c); if (!inCat.length) continue;
+        list.append(h('h4', {}, c), h('div', { class: 'type-grid' }, inCat.map(card)));
+      }
+    };
+    const search = h('input', { type: 'search', placeholder: 'Search elements: clock, frame, rain, neon, subscriber…', oninput: (ev) => { q = ev.target.value; render(); } });
     openModal(h('div', {}, h('h2', {}, 'Add element'), h('p', { class: 'sub' }, `Adds to "${scene().name}". You can move, resize and style it afterwards.`),
-      ...Object.entries(cats).map(([cat, list]) => [h('h4', {}, cat),
-        h('div', { class: 'type-grid' }, list.map(([k, t]) => h('div', { class: 'type-card', onclick: () => { closeModal(); addElement(k); } },
-          tile(k, 19), h('div', {}, h('div', { class: 'nm' }, t.label), h('div', { class: 'ds' }, t.desc)))))])));
+      h('div', { class: 'add-top' }, search, count), chips, list));
+    render(); setTimeout(() => search.focus(), 50);
   };
 
   // ---------- properties ----------
@@ -661,7 +684,104 @@
     const s = data.settings;
     if (channels.mic) channels.mic.gain.gain.value = s.micMuted ? 0 : s.micGain;
     if (channels.desktop) channels.desktop.gain.gain.value = s.deskMuted || !s.deskEnabled ? 0 : s.deskGain;
+    for (const a of s.appAudio || []) { const ch = channels['app:' + a.id]; if (ch) ch.gain.gain.value = a.muted ? 0 : a.gain; }
   }
+
+  // ---------- application audio (one app's sound, e.g. only Spotify) ----------
+  let workletReady = null;
+  const appPlayers = {}; // id -> { push(Float32Array), node }
+  const appStatus = {};  // id -> { state, detail }
+  function makeAppPlayer() {
+    // Preferred: AudioWorklet (audio thread). Fallback: ScriptProcessor with the same buffering.
+    if (!workletReady) workletReady = actx.audioWorklet.addModule('appaudio-worklet.js').then(() => true, (e) => { log('App audio: using fallback player (' + e.message + ')'); return false; });
+    return workletReady.then((ok) => {
+      if (ok) {
+        const node = new AudioWorkletNode(actx, 'ob-app-audio', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+        return { node, push: (f) => node.port.postMessage(f, [f.buffer]) };
+      }
+      const L = 48000 * 2, buf = new Float32Array(L); let r = 0, w = 0, n = 0, playing = false;
+      const node = actx.createScriptProcessor(2048, 1, 2);
+      node.onaudioprocess = (ev) => {
+        const a = ev.outputBuffer.getChannelData(0), b = ev.outputBuffer.getChannelData(1);
+        if (!playing && n < L * 0.06) { a.fill(0); b.fill(0); return; }
+        playing = true;
+        for (let i = 0; i < a.length; i++) {
+          if (n >= 2) { a[i] = buf[r]; b[i] = buf[(r + 1) % L]; r = (r + 2) % L; n -= 2; } else { a[i] = 0; b[i] = 0; playing = false; }
+        }
+      };
+      return { node, push: (f) => {
+        for (let i = 0; i < f.length; i++) { buf[w] = f[i]; w = (w + 1) % L; }
+        n = Math.min(L, n + f.length);
+        if (n > L * 0.25) { const drop = (n - Math.floor(L * 0.1)) & ~1; r = (r + drop) % L; n -= drop; }
+      } };
+    });
+  }
+  async function startAppSource(a) {
+    const key = 'app:' + a.id;
+    const ch = channels[key] || (channels[key] = { gain: actx.createGain(), analyser: actx.createAnalyser() });
+    ch.analyser.fftSize = 512;
+    if (!ch.wired) { ch.gain.connect(master); ch.gain.connect(ch.analyser); ch.wired = true; }
+    if (!appPlayers[a.id]) { const pl = await makeAppPlayer(); pl.node.connect(ch.gain); appPlayers[a.id] = pl; }
+    applyGains();
+    const r = await studioApi.appAudioStart(a.id, a.exe);
+    if (r && r.error) { appStatus[a.id] = { state: 'error', detail: r.error }; log(`${a.name}: ${r.error}`, true); }
+  }
+  function stopAppSource(a) {
+    studioApi.appAudioStop(a.id);
+    const pl = appPlayers[a.id]; if (pl) { try { pl.node.disconnect(); } catch {} delete appPlayers[a.id]; }
+    const ch = channels['app:' + a.id]; if (ch) { try { ch.gain.disconnect(); } catch {} delete channels['app:' + a.id]; }
+    delete meters['app:' + a.id]; delete appStatus[a.id];
+  }
+  studioApi.on('appaudio:data', ({ id, data }) => {
+    const pl = appPlayers[id]; if (!pl || !data || data.byteLength < 8) return;
+    const bytes = data.byteLength - (data.byteLength % 4);
+    pl.push(new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + bytes)));
+  });
+  let mixerTimer;
+  studioApi.on('appaudio:status', (st) => {
+    const prev = appStatus[st.id];
+    appStatus[st.id] = st;
+    const a = (data.settings.appAudio || []).find((x) => x.id === st.id);
+    if (a && (!prev || prev.state !== st.state)) {
+      if (st.state === 'error') log(`${a.name}: ${st.detail}`, true);
+      else if (st.state === 'capturing') log(`Application audio: capturing ${a.name}`);
+      clearTimeout(mixerTimer); mixerTimer = setTimeout(renderMixer, 150);
+    }
+  });
+  const appName = (exe) => exe.replace(/\.exe$/i, '').replace(/^./, (c) => c.toUpperCase());
+  async function openAppAudioPicker() {
+    const s = data.settings;
+    openModal(h('div', {}, h('h2', {}, 'Application audio'), h('p', { class: 'hint' }, 'Looking for apps…')));
+    const res = await studioApi.appAudioList();
+    if (res.error) { openModal(h('div', {}, h('h2', {}, 'Application audio'), h('p', { class: 'hint err-text' }, res.error), h('div', { class: 'modal-actions' }, h('button', { class: 'btn ghost', onclick: closeModal }, 'Close')))); return; }
+    const have = new Set((s.appAudio || []).map((a) => a.exe.toLowerCase()));
+    const muteDesk = h('input', { type: 'checkbox', checked: !s.deskMuted && !(s.appAudio || []).length });
+    const pick = (app) => {
+      const a = { id: uid(), exe: app.exe, name: appName(app.exe), gain: 1, muted: false };
+      (s.appAudio = s.appAudio || []).push(a);
+      if (muteDesk.checked) s.deskMuted = true;
+      save(); closeModal(); startAppSource(a).then(renderMixer); renderMixer();
+      toast(`${a.name} added to the audio mixer`);
+    };
+    const card = (app) => {
+      const tag = app.active ? ['Playing now', 'ok'] : app.hasAudio ? ['Has made sound', ''] : ['No sound yet', 'faint'];
+      const added = have.has(app.exe.toLowerCase());
+      return h('div', { class: 'app-card' + (added ? ' added' : ''), onclick: added ? null : () => pick(app), title: app.exe },
+        h('span', { class: 'app-ico' }, I('speaker', 18)),
+        h('div', { class: 'app-meta' }, h('b', {}, appName(app.exe)), h('small', {}, app.title || app.exe)),
+        h('span', { class: 'app-tag ' + tag[1] }, added ? 'Added' : tag[0]));
+    };
+    const withSound = res.apps.filter((a) => a.hasAudio), others = res.apps.filter((a) => !a.hasAudio);
+    openModal(h('div', {},
+      h('h2', {}, 'Application audio'),
+      h('p', { class: 'sub' }, 'Put one app\'s sound on stream, like only Spotify or only your game, with its own volume. Apps you don\'t pick (Discord, notifications) stay off stream.'),
+      withSound.length ? [h('h4', {}, 'Apps making sound'), h('div', { class: 'app-grid' }, withSound.map(card))] : null,
+      others.length ? [h('h4', {}, 'Other open apps'), h('p', { class: 'hint' }, 'These haven\'t played sound yet. You can still add them; they\'re heard once they play something.'), h('div', { class: 'app-grid' }, others.map(card))] : null,
+      h('label', { class: 'check-row' }, muteDesk, h('span', {}, 'Mute Desktop audio, so only the apps I pick are heard (avoids hearing Spotify twice)')),
+      h('div', { class: 'modal-actions' }, h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'))));
+  }
+  S.openAppAudioPicker = openAppAudioPicker;
+  $('#addAppAudio').onclick = openAppAudioPicker;
   const setupMic = () => setupChannel('mic', () => navigator.mediaDevices.getUserMedia({
     audio: { deviceId: data.settings.micId && data.settings.micId !== 'default' ? { exact: data.settings.micId } : undefined, echoCancellation: false, autoGainControl: false, noiseSuppression: data.settings.noiseSuppression },
   }));
@@ -691,6 +811,24 @@
         h('label', { class: 'switch accent', title: 'Noise suppression' }, h('input', { type: 'checkbox', checked: s.noiseSuppression, onchange: (ev) => { s.noiseSuppression = ev.target.checked; setupMic(); save(); } }),
           h('span', { class: 'track' }, h('span', { class: 'knob' })), h('span', { class: 'switch-label' }, 'Noise filter'))),
       row('desktop', 'Desktop audio', 'speaker', 'speakerOff', 'deskGain', 'deskMuted'));
+    // one row per application audio source
+    for (const a of s.appAudio || []) {
+      const key = 'app:' + a.id, st = appStatus[a.id];
+      const meter = h('div'); meters[key] = meter;
+      const pct = h('span', { class: 'pct' }, Math.round(a.gain * 100) + '%');
+      const slider = h('input', { class: 'slider', type: 'range', min: 0, max: 200, value: a.gain * 100,
+        oninput: (ev) => { a.gain = ev.target.value / 100; pct.textContent = ev.target.value + '%'; paintRange(slider); applyGains(); save(); } });
+      paintRange(slider);
+      const note = !st ? 'Starting…' : st.state === 'capturing' ? '' : st.state === 'waiting' ? 'Not running' : st.state === 'error' ? 'Problem' : '';
+      box.append(h('div', { class: 'channel app' },
+        h('span', { class: 'ch-ico' }, I('speaker', 16)),
+        h('span', { class: 'label', title: `${a.exe}${st && st.detail ? ' - ' + st.detail : ''}` }, a.name, note ? h('small', { class: 'ch-note' }, ' ' + note) : null),
+        pct, slider,
+        h('button', { class: 'mute' + (a.muted ? ' on' : ''), title: a.muted ? 'Unmute' : 'Mute', onclick: () => { a.muted = !a.muted; applyGains(); save(); renderMixer(); } }, I(a.muted ? 'speakerOff' : 'speaker', 15)),
+        h('button', { class: 'mute rm', title: 'Remove from mixer', onclick: () => { stopAppSource(a); s.appAudio = s.appAudio.filter((x) => x !== a); save(); renderMixer(); } }, I('close', 14)),
+        h('div', { class: 'meter' }, meter)));
+    }
+    box.append(h('button', { class: 'btn sm ghost add-app', onclick: openAppAudioPicker }, I('plus', 14), 'Add application audio'));
   }
   const meters = {};
   const meterBuf = new Float32Array(512);
@@ -1175,6 +1313,7 @@
   syncOnStartup();
   applyIntegrations();
   if (!S.noMedia) { await setupMic(); await setupDesktop(); }
+  for (const a of data.settings.appAudio || []) startAppSource(a).catch((e) => log(`${a.name}: ${e.message}`, true));
   renderMixer();
   log('OnlineBroadcast Studio ready. Add elements with +, set stream keys in Settings, then Go Live.');
   studioApi.detectEncoders().then((e) => {
@@ -1186,5 +1325,6 @@
       if (data.settings.encoder === 'libx264' && e.encoders[0].id !== 'libx264' && !data.settings._encoderChosen) { data.settings.encoder = e.encoders[0].id; data.settings._encoderChosen = true; save(); }
     }
   });
-  window.__studio = { data, rts, render, syncMounts, switchScene, makeElement: el, select }; // debugging / self-test hook
+  window.__studio = { data, rts, render, syncMounts, switchScene, makeElement: el, select, channels, addElement, // debugging / self-test hook
+    addAppAudio: (exe) => { const a = { id: uid(), exe, name: appName(exe), gain: 1, muted: false }; data.settings.appAudio.push(a); return startAppSource(a).then(() => { renderMixer(); return a.id; }); } };
 })();

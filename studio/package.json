@@ -1,7 +1,7 @@
 {
   "name": "onlinebroadcast-studio",
   "productName": "OnlineBroadcast Studio",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "OnlineBroadcast Studio - stream to Twitch, YouTube, Kick, TikTok and OnlineBroadcast with custom overlay elements",
   "author": "OnlineBroadcast",
   "main": "main.js",
@@ -26,6 +26,9 @@
       "package.json",
       "integrations.js",
       "page-fetch.js"
+    ],
+    "extraResources": [
+      { "from": "native/ob-appaudio.exe", "to": "native/ob-appaudio.exe" }
     ],
     "win": {
       "target": "nsis",

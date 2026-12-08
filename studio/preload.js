@@ -19,11 +19,15 @@ contextBridge.exposeInMainWorld('studioApi', {
   browserOpen: (id, opts) => ipcRenderer.invoke('browser:open', id, opts),
   browserClose: (id) => ipcRenderer.invoke('browser:close', id),
   browserReload: (id) => ipcRenderer.invoke('browser:reload', id),
+  appAudioList: () => ipcRenderer.invoke('appaudio:list'),
+  appAudioStart: (id, exe) => ipcRenderer.invoke('appaudio:start', id, exe),
+  appAudioStop: (id) => ipcRenderer.invoke('appaudio:stop', id),
+  appTitle: (exe) => ipcRenderer.invoke('app:title', exe),
   startStream: (cfg) => ipcRenderer.invoke('stream:start', cfg),
   stopStream: () => ipcRenderer.invoke('stream:stop'),
   sendChunk: (buf) => ipcRenderer.send('stream:chunk', buf),
   on: (channel, fn) => {
-    const allowed = ['stream:stats', 'stream:log', 'stream:ended', 'browser:frame', 'browser:error', 'integration:event', 'integration:status', 'integration:tokens', 'integration:fund', 'integration:fund-reset'];
+    const allowed = ['stream:stats', 'stream:log', 'stream:ended', 'browser:frame', 'browser:error', 'integration:event', 'integration:status', 'integration:tokens', 'integration:fund', 'integration:fund-reset', 'appaudio:data', 'appaudio:status'];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },

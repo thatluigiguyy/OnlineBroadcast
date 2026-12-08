@@ -257,7 +257,71 @@ ipcMain.handle('twitch:deviceStart', async (_e, clientId) => {
 ipcMain.handle('twitch:devicePoll', async (_e, clientId, deviceCode) => {
   try { return await twitchDevicePoll(String(clientId).trim(), deviceCode); } catch (e) { return { error: e.message }; }
 });
-app.on('before-quit', () => { try { integ.configure({}); } catch {} });
+app.on('before-quit', () => { try { integ.configure({}); } catch {} for (const id of [...appAudio.keys()]) stopAppAudio(id); });
+
+// ---------- application audio: one app's sound via native/ob-appaudio.exe ----------
+const APPAUDIO_EXE = app.isPackaged
+  ? path.join(process.resourcesPath, 'native', 'ob-appaudio.exe')
+  : path.join(__dirname, 'native', 'ob-appaudio.exe');
+const appAudio = new Map(); // id -> { proc, exe, stopped, restartTimer }
+const HIDE_APPS = /^(OnlineBroadcast Studio|TextInputHost|ApplicationFrameHost|SystemSettings|ShellExperienceHost|SearchHost|StartMenuExperienceHost|LockApp|ob-appaudio)\.exe$/i;
+
+ipcMain.handle('appaudio:list', () => new Promise((resolve) => {
+  if (!fs.existsSync(APPAUDIO_EXE)) return resolve({ error: 'Application audio helper is missing' });
+  execFile(APPAUDIO_EXE, ['--list'], { windowsHide: true, timeout: 15000, maxBuffer: 4 << 20 }, (err, out) => {
+    if (err) return resolve({ error: err.message });
+    try {
+      const apps = JSON.parse(out).filter((a) => !HIDE_APPS.test(a.exe) && a.pid !== process.pid); // never list Studio itself
+      apps.sort((a, b) => (b.active - a.active) || (b.hasAudio - a.hasAudio) || a.exe.localeCompare(b.exe));
+      resolve({ apps });
+    } catch (e) { resolve({ error: 'Could not read the app list' }); }
+  });
+}));
+
+function startAppAudio(id, exe) {
+  stopAppAudio(id);
+  if (!/^[\w .()+-]+\.exe$/i.test(exe)) return { error: 'Not a program name' };
+  if (!fs.existsSync(APPAUDIO_EXE)) return { error: 'Application audio helper is missing' };
+  const entry = { exe, stopped: false };
+  appAudio.set(id, entry);
+  const run = () => {
+    if (entry.stopped) return;
+    const proc = spawn(APPAUDIO_EXE, ['--capture', exe], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    entry.proc = proc;
+    proc.stdout.on('data', (chunk) => send('appaudio:data', { id, data: chunk }));
+    let errBuf = '';
+    proc.stderr.on('data', (d) => {
+      errBuf += d.toString();
+      let nl; while ((nl = errBuf.indexOf('\n')) >= 0) {
+        const line = errBuf.slice(0, nl).trim(); errBuf = errBuf.slice(nl + 1);
+        try { send('appaudio:status', { id, exe, ...JSON.parse(line) }); } catch {}
+      }
+    });
+    proc.on('error', (e) => send('appaudio:status', { id, exe, state: 'error', detail: e.message }));
+    proc.on('exit', () => {
+      if (entry.proc === proc) entry.proc = null;
+      if (!entry.stopped) entry.restartTimer = setTimeout(run, 2000); // keep it going if the helper ever stops
+    });
+  };
+  run();
+  return { ok: true };
+}
+function stopAppAudio(id) {
+  const e = appAudio.get(id); if (!e) return;
+  e.stopped = true; clearTimeout(e.restartTimer);
+  if (e.proc) { try { e.proc.stdin.end(); } catch {} const p = e.proc; setTimeout(() => { try { p.kill(); } catch {} }, 1500); }
+  appAudio.delete(id);
+}
+ipcMain.handle('app:title', (_e, exe) => new Promise((resolve) => {
+  exe = String(exe || '');
+  if (!/^[\w .()+-]+\.exe$/i.test(exe) || !fs.existsSync(APPAUDIO_EXE)) return resolve([]);
+  execFile(APPAUDIO_EXE, ['--title', exe], { windowsHide: true, timeout: 8000 }, (err, out) => {
+    if (err) return resolve([]);
+    try { resolve(JSON.parse(out)); } catch { resolve([]); }
+  });
+}));
+ipcMain.handle('appaudio:start', (_e, id, exe) => startAppAudio(String(id), String(exe)));
+ipcMain.handle('appaudio:stop', (_e, id) => { stopAppAudio(String(id)); return true; });
 
 // ---------- file pickers for element media ----------
 const MIME = {
@@ -406,6 +470,52 @@ async function runSelfTest() {
     await js(`document.getElementById('modal').classList.add('hidden')`);
     await js(`(() => { const S = window.__studio; S.switchScene(S.data.scenes[0].id); S.data.scenes = S.data.scenes.filter(s => s.id !== 'altest'); S.syncMounts(); })()`);
     logs.push('alerts test done');
+  }
+  // optional element-pack test: OB_SELFTEST_ALLTYPES=1 - draw every element type in grids, screenshot each, collect errors
+  if (process.env.OB_SELFTEST_ALLTYPES) {
+    const keys = await js(`Object.keys(window.ElementTypes)`);
+    logs.push('element types: ' + keys.length);
+    const per = 12;
+    for (let b = 0; b * per < keys.length; b++) {
+      const batch = keys.slice(b * per, b * per + per);
+      await js(`(() => { const S = window.__studio, T = window.ElementTypes, batch = ${JSON.stringify(batch)};
+        const els = [S.makeElement('color', 0, 0, 1920, 1080, { c1: '#3a3a44', c2: '#55555f', animate: false })];
+        batch.forEach((k, i) => { const t = T[k], cw = 480, ch = 360, cx = (i % 4) * cw, cy = Math.floor(i / 4) * ch;
+          const s = Math.min((cw - 30) / t.size[0], (ch - 50) / t.size[1]), w = Math.round(t.size[0] * s), h = Math.round(t.size[1] * s);
+          els.push(S.makeElement(k, cx + (cw - w) / 2, cy + 40 + (ch - 50 - h) / 2, w, h));
+          els.push(S.makeElement('text', cx + 8, cy + 4, cw - 16, 34, { text: k, size: 22, padding: 0, shadow: false })); });
+        S.data.scenes.push({ id: 'pack${b}', name: 'pack ${b}', elements: els }); S.syncMounts(); S.switchScene('pack${b}'); })()`);
+      await wait(1800);
+      const shot = await js(`document.getElementById('program').toDataURL('image/png')`);
+      fs.writeFileSync(path.join(SELFTEST, `pack-${String(b).padStart(2, '0')}.png`), Buffer.from(shot.split(',')[1], 'base64'));
+      const errs = await js(`(() => { const S = window.__studio, sc = S.data.scenes.find(s => s.id === 'pack${b}'); return sc.elements.filter(e => (S.rts.get(e.id) || {}).drawErr || (S.rts.get(e.id) || {}).error).map(e => e.type + ': ' + ((S.rts.get(e.id) || {}).error || 'draw error')); })()`);
+      if (errs.length) logs.push(`batch ${b} errors: ${errs.join(' | ')}`);
+      await js(`(() => { const S = window.__studio; S.switchScene(S.data.scenes[0].id); S.data.scenes = S.data.scenes.filter(s => s.id !== 'pack${b}'); S.syncMounts(); })()`);
+    }
+    const errLines = await js(`[...document.querySelectorAll('#log .err')].map(d => d.textContent)`);
+    logs.push('error log lines: ' + JSON.stringify(errLines));
+    // add-element browser: search works
+    await js(`document.getElementById('addElement').click()`); await wait(400);
+    const total = await js(`document.querySelector('.add-count').textContent`);
+    await js(`(() => { const i = document.querySelector('.add-top input'); i.value = 'clock'; i.dispatchEvent(new Event('input')); })()`); await wait(1200);
+    const clocks = await js(`document.querySelector('.add-count').textContent`);
+    fs.writeFileSync(path.join(SELFTEST, 'add-menu.png'), (await win.webContents.capturePage()).toPNG());
+    await js(`document.getElementById('modal').classList.add('hidden')`);
+    logs.push(`add menu: ${total} total, search "clock" -> ${clocks}`);
+  }
+  // optional application-audio test: OB_SELFTEST_APPAUDIO=<exe playing sound> - capture it through the real mixer
+  if (process.env.OB_SELFTEST_APPAUDIO) {
+    await js(`window.Studio.audioCtx.resume()`);
+    const id = await js(`window.__studio.addAppAudio(${JSON.stringify(process.env.OB_SELFTEST_APPAUDIO)})`);
+    await wait(3500);
+    const peak = await js(`(() => { const ch = window.__studio.channels['app:${id}']; const b = new Float32Array(512); let pk = 0; for (let n = 0; n < 20; n++) { ch.analyser.getFloatTimeDomainData(b); for (const v of b) pk = Math.max(pk, Math.abs(v)); } return pk; })()`);
+    const ctxState = await js(`window.Studio.audioCtx.state`);
+    fs.writeFileSync(path.join(SELFTEST, 'mixer-appaudio.png'), (await win.webContents.capturePage()).toPNG());
+    await js(`document.querySelector('.add-app').click()`); await wait(2500);
+    fs.writeFileSync(path.join(SELFTEST, 'appaudio-picker.png'), (await win.webContents.capturePage()).toPNG());
+    const cards = await js(`[...document.querySelectorAll('.app-card b')].map(b => b.textContent).slice(0, 8)`);
+    await js(`document.getElementById('modal').classList.add('hidden')`);
+    logs.push(`appaudio: audio context ${ctxState}, mixer peak ${peak.toFixed(4)}, picker shows ${JSON.stringify(cards)}`);
   }
   // optional Ko-fi goal test: OB_SELFTEST_KOFI=1 - a percent-only source must show "37% of $1,200"
   if (process.env.OB_SELFTEST_KOFI) {

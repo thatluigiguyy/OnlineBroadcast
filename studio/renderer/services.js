@@ -18,7 +18,11 @@
   const evListeners = new Set();
   Studio.events = {
     on(fn) { evListeners.add(fn); return () => evListeners.delete(fn); },
-    emit(ev) { evListeners.forEach((f) => { try { f(ev); } catch (e) { console.error(e); } }); },
+    recent: [], // last 100 events since Studio opened, newest first (used by event list / top supporter elements)
+    emit(ev) {
+      if (!ev.test) { this.recent.unshift({ ...ev, at: Date.now() }); if (this.recent.length > 100) this.recent.pop(); }
+      evListeners.forEach((f) => { try { f(ev); } catch (e) { console.error(e); } });
+    },
   };
 
   // ---------- goal money totals (fundraiser pages, PayPal, custom server/URL) ----------
