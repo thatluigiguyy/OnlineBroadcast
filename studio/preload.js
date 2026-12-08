@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('studioApi', {
   appAudioStart: (id, exe) => ipcRenderer.invoke('appaudio:start', id, exe),
   appAudioStop: (id) => ipcRenderer.invoke('appaudio:stop', id),
   appTitle: (exe) => ipcRenderer.invoke('app:title', exe),
+  overlayConfigure: (cfg) => ipcRenderer.invoke('overlay:configure', cfg),
+  overlayPush: (msg) => ipcRenderer.send('overlay:push', msg),
   startStream: (cfg) => ipcRenderer.invoke('stream:start', cfg),
   stopStream: () => ipcRenderer.invoke('stream:stop'),
   sendChunk: (buf) => ipcRenderer.send('stream:chunk', buf),

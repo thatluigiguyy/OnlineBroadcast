@@ -781,6 +781,59 @@
       h('div', { class: 'modal-actions' }, h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'))));
   }
   S.openAppAudioPicker = openAppAudioPicker;
+
+  // ---------- in-game overlay (chat over your game that only you can see) ----------
+  const OV_DEFAULTS = { enabled: false, mode: 'fullscreen', apps: 'javaw.exe, Minecraft.Windows.exe', position: 'top-right', width: 420, height: 520, fontSize: 16, opacity: 72,
+    showChat: true, showAlerts: true, showSong: true, fadeAfter: 30, maxMessages: 12, hotkey: 'Ctrl+Shift+O', chatSource: 'auto', channel: '' };
+  const OV_KIND = { follow: 'followed', sub: 'subscribed', resub: 'resubscribed', giftsub: 'gifted subs', bits: 'cheered bits', raid: 'is raiding', donation: 'donated', member: 'became a member', superchat: 'sent a Super Chat', subscriber: 'subscribed' };
+  let ovSubs = [];
+  function applyOverlay() {
+    const o = data.settings.overlay = { ...OV_DEFAULTS, ...(data.settings.overlay || {}) };
+    studioApi.overlayConfigure({ ...o });
+    ovSubs.forEach((f) => { try { f && f(); } catch {} }); ovSubs = [];
+    if (!o.enabled) return;
+    const push = (m) => studioApi.overlayPush(m);
+    const ig = data.settings.integrations || {};
+    const channel = String(o.channel || ig.twitchChannel || '').trim().toLowerCase().replace(/^#/, '');
+    const src = o.chatSource === 'auto' ? (channel ? 'twitch' : data.settings.hubChannel ? 'hub' : 'none') : o.chatSource;
+    const chat = (m) => push({ type: 'chat', name: m.name, color: m.color, text: m.text });
+    if (src === 'twitch' && channel) ovSubs.push(S.twitchChat(channel, chat));
+    else if (src === 'hub') ovSubs.push(S.hubLink.on('chat', chat));
+    ovSubs.push(S.events.on((e) => push({ type: 'event', text: `${e.user || 'Someone'} ${OV_KIND[e.kind] || e.kind}${e.display ? ' ' + e.display : e.kind === 'bits' && e.amount ? ' ' + e.amount : ''}`, sub: e.message || '' })));
+    if (o.showSong) {
+      const poll = async () => {
+        try {
+          const t = (await studioApi.appTitle('Spotify.exe') || []).find((x) => x.includes(' - '));
+          push(t ? { type: 'song', playing: true, artist: t.slice(0, t.indexOf(' - ')), song: t.slice(t.indexOf(' - ') + 3) } : { type: 'song', playing: false });
+        } catch {}
+      };
+      poll(); const iv = setInterval(poll, 3000); ovSubs.push(() => clearInterval(iv));
+    }
+    log(`Game overlay on: shows over ${o.mode === 'always' ? 'everything' : o.mode === 'listed' ? 'your listed apps' : 'fullscreen games'}${src === 'none' ? ' (no chat source set - add your Twitch channel)' : ''}. ${o.hotkey} hides it.`);
+  }
+  function overlaySection(o) {
+    const fld = (label, input, hint) => h('div', { class: 'field' }, h('label', {}, label), input, hint ? h('p', { class: 'hint' }, hint) : null);
+    const sel = (key, opts) => h('select', { onchange: (ev) => (o[key] = ev.target.value) }, opts.map(([v, l]) => h('option', { value: v, selected: String(o[key]) === v }, l)));
+    const num = (key, min, max) => h('input', { type: 'number', min, max, value: o[key], oninput: (ev) => { if (ev.target.value !== '') o[key] = +ev.target.value; } });
+    const txt = (key, ph) => h('input', { type: 'text', value: o[key] || '', placeholder: ph || '', oninput: (ev) => (o[key] = ev.target.value) });
+    const chk = (key, label) => h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: !!o[key], onchange: (ev) => (o[key] = ev.target.checked) }), h('span', {}, label));
+    return [
+      h('h4', { id: 'overlayHead' }, 'Game overlay (only you can see it)'),
+      h('p', { class: 'hint' }, 'Shows chat, alerts and your Spotify song on top of your game, so you can play fullscreen and still read chat. Windows hides it from every screen capture, so it never shows on stream. Works over borderless / windowed fullscreen (most games, Minecraft Bedrock, Java with F11 on most PCs).'),
+      chk('enabled', 'Turn on the game overlay'),
+      h('div', { class: 'settings-grid', style: 'margin-top:10px' },
+        fld('Show it', sel('mode', [['fullscreen', 'When a fullscreen game is in front'], ['listed', 'Only for the apps listed below'], ['always', 'Always']])),
+        fld('Also always show for these apps', txt('apps', 'javaw.exe, Minecraft.Windows.exe'), 'Program names, comma separated. javaw.exe = Minecraft Java.'),
+        fld('Corner', sel('position', [['top-right', 'Top right'], ['top-left', 'Top left'], ['bottom-right', 'Bottom right'], ['bottom-left', 'Bottom left']])),
+        fld('Hide / show hotkey', txt('hotkey', 'Ctrl+Shift+O'), 'Works while you\'re in the game.'),
+        fld('Chat from', sel('chatSource', [['auto', 'Automatic (your Twitch channel)'], ['twitch', 'Twitch'], ['hub', 'OnlineBroadcast'], ['none', 'No chat']])),
+        fld('Twitch channel (if different)', txt('channel', 'uses your Twitch channel from Alert connections')),
+        fld('Width (px)', num('width', 240, 1200)), fld('Height (px)', num('height', 160, 1400)),
+        fld('Text size', num('fontSize', 10, 40)), fld('Background opacity (%)', num('opacity', 0, 100)),
+        fld('Hide each message after (s, 0 = never)', num('fadeAfter', 0, 600)), fld('Messages shown', num('maxMessages', 3, 40))),
+      h('div', { style: 'display:flex;gap:18px;flex-wrap:wrap' }, chk('showChat', 'Chat'), chk('showAlerts', 'Alerts (follows, subs, bits...)'), chk('showSong', 'Spotify song')),
+    ];
+  }
   $('#addAppAudio').onclick = openAppAudioPicker;
   const setupMic = () => setupChannel('mic', () => navigator.mediaDevices.getUserMedia({
     audio: { deviceId: data.settings.micId && data.settings.micId !== 'default' ? { exact: data.settings.micId } : undefined, echoCancellation: false, autoGainControl: false, noiseSuppression: data.settings.noiseSuppression },
@@ -1122,6 +1175,7 @@
       accountBox,
       hubStatus,
       ...connectionSections(ds.integrations),
+      ...overlaySection(ds.overlay = { ...OV_DEFAULTS, ...(ds.overlay || {}) }),
       h('div', { class: 'modal-actions' },
         h('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'),
         h('button', { class: 'btn primary', onclick: () => {
@@ -1130,7 +1184,7 @@
           data.destinations = draft.destinations;
           for (const d of data.destinations) if (d.platform === 'hub' && !d.server) d.server = hubRtmp(ds.hubServer);
           if (oldW !== ds.width || oldH !== ds.height) rescale(oldW, oldH);
-          applyResolution(); startLoop(); renderDestQuick(); connectHub(); applyIntegrations(); save(); closeModal(); toast('Settings saved');
+          applyResolution(); startLoop(); renderDestQuick(); connectHub(); applyIntegrations(); applyOverlay(); save(); closeModal(); toast('Settings saved');
         } }, 'Save')));
     openModal(settingsRoot, { sticky: true });
 
@@ -1313,6 +1367,7 @@
   syncOnStartup();
   applyIntegrations();
   if (!S.noMedia) { await setupMic(); await setupDesktop(); }
+  applyOverlay();
   for (const a of data.settings.appAudio || []) startAppSource(a).catch((e) => log(`${a.name}: ${e.message}`, true));
   renderMixer();
   log('OnlineBroadcast Studio ready. Add elements with +, set stream keys in Settings, then Go Live.');

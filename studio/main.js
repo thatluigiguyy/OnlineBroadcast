@@ -1,7 +1,7 @@
 // OnlineBroadcast Studio - main process
 // Owns: window, screen-source listing, settings storage (stream keys encrypted
 // with the OS keychain via safeStorage) and the FFmpeg encoder/multistream process.
-const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, screen, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
@@ -312,6 +312,88 @@ function stopAppAudio(id) {
   if (e.proc) { try { e.proc.stdin.end(); } catch {} const p = e.proc; setTimeout(() => { try { p.kill(); } catch {} }, 1500); }
   appAudio.delete(id);
 }
+// ---------- in-game overlay: chat on top of your game that only YOU can see ----------
+// A small see-through, click-through, always-on-top window. setContentProtection makes
+// Windows leave it out of every screen capture (Studio's own included), so it never
+// shows on stream. It appears when a fullscreen game (or an app you list) is in front.
+const NOT_GAMES = /^(chrome|msedge|brave|firefox|opera|opera_gx|vivaldi|explorer|vlc|mpc-hc64|mpc-hc|wmplayer|Video\.UI|Microsoft\.Media\.Player|PotPlayerMini64|claude|discord|spotify|OnlineBroadcast Studio|electron|ApplicationFrameHost|SearchHost|ShellExperienceHost|StartMenuExperienceHost|LockApp|ScreenClippingHost|SnippingTool|Taskmgr)\.exe$/i;
+let overlayWin = null, overlayCfg = { enabled: false }, overlayFg = null, overlayHidden = false, overlayWatch = null, overlayHotkey = null;
+
+function overlayWanted() {
+  const c = overlayCfg;
+  if (!c.enabled || overlayHidden) return false;
+  if (c.mode === 'always') return true;
+  const f = overlayFg; if (!f || !f.pid || f.pid === process.pid) return false;
+  const exe = String(f.exe || '').toLowerCase();
+  const listed = String(c.apps || '').toLowerCase().split(/[\s,;]+/).filter(Boolean).map((a) => a.endsWith('.exe') ? a : a + '.exe');
+  if (listed.includes(exe)) return true;
+  if (c.mode === 'listed') return false;
+  return !!f.full && !NOT_GAMES.test(f.exe || '');
+}
+function ensureOverlayWin() {
+  if (overlayWin && !overlayWin.isDestroyed()) return overlayWin;
+  overlayWin = new BrowserWindow({
+    width: 420, height: 520, show: false, frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false,
+    focusable: false, skipTaskbar: true, hasShadow: false, alwaysOnTop: true, backgroundColor: '#00000000',
+    webPreferences: { preload: path.join(__dirname, 'overlay-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
+  });
+  overlayWin.setContentProtection(true);        // hidden from screen capture = not on stream
+  overlayWin.setIgnoreMouseEvents(true);        // clicks go to the game
+  overlayWin.setAlwaysOnTop(true, 'screen-saver');
+  overlayWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  overlayWin.loadFile(path.join(__dirname, 'renderer', 'overlay.html'));
+  overlayWin.webContents.on('did-finish-load', () => overlayWin && !overlayWin.isDestroyed() && overlayWin.webContents.send('overlay:config', overlayCfg));
+  overlayWin.on('closed', () => { overlayWin = null; });
+  return overlayWin;
+}
+function placeOverlay() {
+  const want = overlayWanted();
+  if (!want) { if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) overlayWin.hide(); return; }
+  const w = ensureOverlayWin();
+  let area;
+  if (overlayFg && overlayFg.mon) { const [x, y, mw, mh] = overlayFg.mon; area = screen.screenToDipRect(null, { x, y, width: mw, height: mh }); }
+  else area = screen.getPrimaryDisplay().bounds;
+  const ow = Math.round(Math.min(area.width * 0.6, Math.max(240, overlayCfg.width || 420)));
+  const oh = Math.round(Math.min(area.height * 0.9, Math.max(160, overlayCfg.height || 520)));
+  const m = 16, pos = overlayCfg.position || 'top-right';
+  const x = pos.includes('right') ? area.x + area.width - ow - m : area.x + m;
+  const y = pos.includes('bottom') ? area.y + area.height - oh - m : area.y + m;
+  const b = w.getBounds();
+  if (b.x !== x || b.y !== y || b.width !== ow || b.height !== oh) w.setBounds({ x, y, width: ow, height: oh });
+  w.setAlwaysOnTop(true, 'screen-saver');
+  if (!w.isVisible()) w.showInactive();
+  w.moveTop();
+}
+function startOverlayWatch() {
+  if (overlayWatch || !fs.existsSync(APPAUDIO_EXE)) return;
+  const proc = spawn(APPAUDIO_EXE, ['--watch'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  overlayWatch = proc; let buf = '';
+  proc.stdout.on('data', (d) => {
+    buf += d.toString(); let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1); try { overlayFg = JSON.parse(line); placeOverlay(); } catch {} }
+  });
+  proc.on('exit', () => { if (overlayWatch === proc) overlayWatch = null; if (overlayCfg.enabled) setTimeout(startOverlayWatch, 2000); });
+}
+function stopOverlayWatch() { if (overlayWatch) { const p = overlayWatch; overlayWatch = null; try { p.stdin.end(); } catch {} setTimeout(() => { try { p.kill(); } catch {} }, 1000); } }
+function setOverlayHotkey(key) {
+  if (overlayHotkey) { try { globalShortcut.unregister(overlayHotkey); } catch {} overlayHotkey = null; }
+  if (!overlayCfg.enabled || !key) return;
+  try {
+    if (globalShortcut.register(key, () => { overlayHidden = !overlayHidden; placeOverlay(); send('stream:log', `Game overlay ${overlayHidden ? 'hidden' : 'shown'} (${key})`); })) overlayHotkey = key;
+    else send('stream:log', `Game overlay: the hotkey ${key} is already used by another app`);
+  } catch { send('stream:log', `Game overlay: "${key}" is not a valid hotkey`); }
+}
+ipcMain.handle('overlay:configure', (_e, cfg) => {
+  overlayCfg = { ...(cfg || {}) };
+  if (overlayCfg.enabled) { startOverlayWatch(); if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send('overlay:config', overlayCfg); }
+  else { stopOverlayWatch(); overlayHidden = false; if (overlayWin && !overlayWin.isDestroyed()) overlayWin.destroy(); overlayWin = null; }
+  setOverlayHotkey(overlayCfg.enabled ? (overlayCfg.hotkey || 'Ctrl+Shift+O') : null);
+  placeOverlay();
+  return { ok: true };
+});
+ipcMain.on('overlay:push', (_e, msg) => { if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send('overlay:push', msg); });
+app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch {} stopOverlayWatch(); });
+
 ipcMain.handle('app:title', (_e, exe) => new Promise((resolve) => {
   exe = String(exe || '');
   if (!/^[\w .()+-]+\.exe$/i.test(exe) || !fs.existsSync(APPAUDIO_EXE)) return resolve([]);
@@ -417,6 +499,8 @@ function createWindow() {
       else { try { ffmpeg.stdin.end(); ffmpeg.kill(); } catch {} }
     }
   });
+  // the game overlay must close with Studio, or it would keep the app running
+  win.on('closed', () => { stopOverlayWatch(); if (overlayWin && !overlayWin.isDestroyed()) overlayWin.destroy(); app.quit(); });
 }
 
 // ---------- self-test (OB_SELFTEST=<folder>) ----------

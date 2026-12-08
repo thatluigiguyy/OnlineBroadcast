@@ -161,6 +161,7 @@ namespace OnlineBroadcast
             try
             {
                 if (args.Length >= 1 && args[0] == "--list") { Console.OutputEncoding = new UTF8Encoding(false); Console.Out.Write(ListApps()); return 0; }
+                if (args.Length >= 1 && args[0] == "--watch") { WatchForeground(); return 0; }
                 if (args.Length >= 2 && args[0] == "--title")
                 {
                     // window titles of a program (Spotify shows "Artist - Song" while playing)
@@ -206,6 +207,62 @@ namespace OnlineBroadcast
                 else sb.Append(c);
             }
             return sb.Append('"').ToString();
+        }
+
+        // ---------- foreground app watcher (for the in-game chat overlay) ----------
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+        [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+
+        // Prints one JSON line whenever the app in front (or its size) changes:
+        // {"pid":..,"exe":"javaw.exe","title":"Minecraft 1.21","cls":"GLFW30","full":true,"mon":[x,y,w,h]}
+        static void WatchForeground()
+        {
+            SetProcessDPIAware(); // real pixel coordinates
+            Console.OutputEncoding = new UTF8Encoding(false);
+            var watcher = new Thread(delegate () { try { var i = Console.OpenStandardInput(); var b = new byte[64]; while (i.Read(b, 0, b.Length) > 0) { } } catch { } quit = true; });
+            watcher.IsBackground = true; watcher.Start();
+            string last = null; int sinceLast = 0;
+            var names = new Dictionary<uint, string>();
+            while (!quit)
+            {
+                try
+                {
+                    IntPtr h = GetForegroundWindow();
+                    string line = "{\"pid\":0}";
+                    if (h != IntPtr.Zero)
+                    {
+                        uint pid; GetWindowThreadProcessId(h, out pid);
+                        RECT r; GetWindowRect(h, out r);
+                        var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                        GetMonitorInfo(MonitorFromWindow(h, 2), ref mi);
+                        var cls = new StringBuilder(256); GetClassName(h, cls, 256);
+                        var title = new StringBuilder(512); GetWindowText(h, title, 512);
+                        string exe;
+                        if (!names.TryGetValue(pid, out exe)) { try { exe = Process.GetProcessById((int)pid).ProcessName + ".exe"; } catch { exe = ""; } names[pid] = exe; if (names.Count > 200) names.Clear(); }
+                        var m = mi.rcMonitor;
+                        // fullscreen = covers the whole monitor AND has no title bar (a maximized normal window has one)
+                        const int WS_CAPTION = 0x00C00000;
+                        bool noCaption = (GetWindowLong(h, -16) & WS_CAPTION) != WS_CAPTION;
+                        bool full = noCaption && r.L <= m.L && r.T <= m.T && r.R >= m.R && r.B >= m.B;
+                        line = "{\"pid\":" + pid + ",\"exe\":" + Json(exe) + ",\"title\":" + Json(title.ToString()) + ",\"cls\":" + Json(cls.ToString())
+                            + ",\"full\":" + (full ? "true" : "false") + ",\"mon\":[" + m.L + "," + m.T + "," + (m.R - m.L) + "," + (m.B - m.T) + "]}";
+                    }
+                    sinceLast += 400;
+                    if (line != last || sinceLast >= 5000) { Console.Out.WriteLine(line); Console.Out.Flush(); last = line; sinceLast = 0; }
+                }
+                catch (IOException) { return; }
+                catch { }
+                Thread.Sleep(400);
+            }
         }
 
         // ---------- processes ----------
