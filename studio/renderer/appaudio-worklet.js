@@ -10,12 +10,24 @@ class AppAudioPlayer extends AudioWorkletProcessor {
     super();
     this.buf = new Float32Array(RATE * 2); // 2 s ring (stereo samples)
     this.r = 0; this.w = 0; this.n = 0; this.playing = false; this.gain = 0;
+    // Studio hands us a direct port from the capture helper ({ feed: MessagePort }),
+    // so audio data arrives here on the audio thread, never via the busy page thread.
     this.port.onmessage = (e) => {
-      const d = e.data, L = this.buf.length;
-      for (let i = 0; i < d.length; i++) { this.buf[this.w] = d[i]; this.w = (this.w + 1) % L; }
-      this.n = Math.min(L, this.n + d.length);
-      if (this.n > MAX) { const drop = (this.n - KEEP) & ~1; this.r = (this.r + drop) % L; this.n -= drop; }
+      const d = e.data;
+      if (d && d.feed) { const p = d.feed; p.onmessage = (m) => this.push(m.data); if (p.start) p.start(); return; }
+      this.push(d);
     };
+  }
+  push(d) {
+    if (!d || !d.byteLength) return;
+    if (!(d instanceof Float32Array)) { // raw bytes from the helper
+      const bytes = d.byteLength - (d.byteLength % 4);
+      d = d.byteOffset % 4 === 0 ? new Float32Array(d.buffer, d.byteOffset, bytes / 4) : new Float32Array(d.buffer.slice(d.byteOffset, d.byteOffset + bytes));
+    }
+    const L = this.buf.length;
+    for (let i = 0; i < d.length; i++) { this.buf[this.w] = d[i]; this.w = (this.w + 1) % L; }
+    this.n = Math.min(L, this.n + d.length);
+    if (this.n > MAX) { const drop = (this.n - KEEP) & ~1; this.r = (this.r + drop) % L; this.n -= drop; }
   }
   process(_inputs, outputs) {
     const out = outputs[0], left = out[0], right = out[1] || out[0], L = this.buf.length;

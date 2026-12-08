@@ -697,7 +697,8 @@
     return workletReady.then((ok) => {
       if (ok) {
         const node = new AudioWorkletNode(actx, 'ob-app-audio', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
-        return { node, push: (f) => node.port.postMessage(f, [f.buffer]) };
+        // the direct port goes into the worklet itself: sound arrives on the audio thread
+        return { node, attach: (port) => node.port.postMessage({ feed: port }, [port]) };
       }
       const L = 48000 * 2, buf = new Float32Array(L); let r = 0, w = 0, n = 0, playing = false;
       const node = actx.createScriptProcessor(2048, 1, 2);
@@ -709,19 +710,33 @@
           if (n >= 2) { a[i] = buf[r]; b[i] = buf[(r + 1) % L]; r = (r + 2) % L; n -= 2; } else { a[i] = 0; b[i] = 0; playing = false; }
         }
       };
-      return { node, push: (f) => {
+      const push = (f) => {
         for (let i = 0; i < f.length; i++) { buf[w] = f[i]; w = (w + 1) % L; }
         n = Math.min(L, n + f.length);
         if (n > L * 0.4) { const drop = (n - Math.floor(L * 0.18)) & ~1; r = (r + drop) % L; n -= drop; }
-      } };
+      };
+      return { node, attach: (port) => { port.onmessage = (m) => { const f = toF32(m.data); if (f) push(f); }; port.start(); } };
     });
   }
+  function toF32(d) {
+    if (!d || !d.byteLength) return null;
+    const bytes = d.byteLength - (d.byteLength % 4);
+    return d.byteOffset % 4 === 0 ? new Float32Array(d.buffer, d.byteOffset, bytes / 4) : new Float32Array(d.buffer.slice(d.byteOffset, d.byteOffset + bytes));
+  }
+  // direct audio ports from the main process (see preload): one per application audio source
+  const pendingPorts = {};
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || !ev.data || ev.data.type !== 'ob-appaudio-port' || !ev.ports || !ev.ports[0]) return;
+    const id = ev.data.id, port = ev.ports[0];
+    if (appPlayers[id]) appPlayers[id].attach(port); else pendingPorts[id] = port;
+  });
   async function startAppSource(a) {
     const key = 'app:' + a.id;
     const ch = channels[key] || (channels[key] = { gain: actx.createGain(), analyser: actx.createAnalyser() });
     ch.analyser.fftSize = 512;
     if (!ch.wired) { ch.gain.connect(master); ch.gain.connect(ch.analyser); ch.wired = true; }
     if (!appPlayers[a.id]) { const pl = await makeAppPlayer(); pl.node.connect(ch.gain); appPlayers[a.id] = pl; }
+    if (pendingPorts[a.id]) { appPlayers[a.id].attach(pendingPorts[a.id]); delete pendingPorts[a.id]; }
     applyGains();
     const r = await studioApi.appAudioStart(a.id, a.exe);
     if (r && r.error) { appStatus[a.id] = { state: 'error', detail: r.error }; log(`${a.name}: ${r.error}`, true); }
@@ -732,11 +747,6 @@
     const ch = channels['app:' + a.id]; if (ch) { try { ch.gain.disconnect(); } catch {} delete channels['app:' + a.id]; }
     delete meters['app:' + a.id]; delete appStatus[a.id];
   }
-  studioApi.on('appaudio:data', ({ id, data }) => {
-    const pl = appPlayers[id]; if (!pl || !data || data.byteLength < 8) return;
-    const bytes = data.byteLength - (data.byteLength % 4);
-    pl.push(new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + bytes)));
-  });
   let mixerTimer;
   studioApi.on('appaudio:status', (st) => {
     const prev = appStatus[st.id];

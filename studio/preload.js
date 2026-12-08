@@ -1,5 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Application audio: the main process sends a direct MessagePort per app source.
+// Ports can't cross contextBridge, so hand it to the page with window.postMessage.
+ipcRenderer.on('appaudio:port', (e, msg) => {
+  window.postMessage({ type: 'ob-appaudio-port', id: msg && msg.id }, '*', e.ports);
+});
+
 contextBridge.exposeInMainWorld('studioApi', {
   listSources: () => ipcRenderer.invoke('sources:list'),
   detectEncoders: () => ipcRenderer.invoke('encoders:detect'),

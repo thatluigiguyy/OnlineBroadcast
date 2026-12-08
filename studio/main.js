@@ -1,7 +1,7 @@
 // OnlineBroadcast Studio - main process
 // Owns: window, screen-source listing, settings storage (stream keys encrypted
 // with the OS keychain via safeStorage) and the FFmpeg encoder/multistream process.
-const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, screen, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, dialog, safeStorage, shell, session, screen, globalShortcut, MessageChannelMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
@@ -291,13 +291,24 @@ function startAppAudio(id, exe) {
   stopAppAudio(id);
   if (!/^[\w .()+-]+\.exe$/i.test(exe)) return { error: 'Not a program name' };
   if (!fs.existsSync(APPAUDIO_EXE)) return { error: 'Application audio helper is missing' };
-  const entry = { exe, stopped: false };
+  const entry = { exe, stopped: false, rest: null };
   appAudio.set(id, entry);
+  // Direct channel to the audio player (AudioWorklet): sound never passes through the
+  // page's main thread, so a busy Studio (drawing the stream, a heavy game) can't make it stutter.
+  const { port1, port2 } = new MessageChannelMain();
+  entry.port = port1; port1.start();
+  if (win && !win.isDestroyed()) win.webContents.postMessage('appaudio:port', { id }, [port2]);
   const run = () => {
     if (entry.stopped) return;
     const proc = spawn(APPAUDIO_EXE, ['--capture', exe], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    entry.proc = proc;
-    proc.stdout.on('data', (chunk) => send('appaudio:data', { id, data: chunk }));
+    entry.proc = proc; entry.rest = null;
+    proc.stdout.on('data', (chunk) => {
+      // only pass whole stereo frames (8 bytes) - a split sample would shift everything after it
+      let buf = entry.rest ? Buffer.concat([entry.rest, chunk]) : chunk;
+      const whole = buf.length - (buf.length % 8);
+      entry.rest = whole < buf.length ? Buffer.from(buf.subarray(whole)) : null;
+      if (whole && entry.port) entry.port.postMessage(new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + whole)));
+    });
     let errBuf = '';
     proc.stderr.on('data', (d) => {
       errBuf += d.toString();
@@ -318,6 +329,7 @@ function startAppAudio(id, exe) {
 function stopAppAudio(id) {
   const e = appAudio.get(id); if (!e) return;
   e.stopped = true; clearTimeout(e.restartTimer);
+  if (e.port) { try { e.port.close(); } catch {} e.port = null; }
   if (e.proc) { try { e.proc.stdin.end(); } catch {} const p = e.proc; setTimeout(() => { try { p.kill(); } catch {} }, 1500); }
   appAudio.delete(id);
 }
