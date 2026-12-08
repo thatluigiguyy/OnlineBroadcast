@@ -38,6 +38,13 @@ function findFfmpeg() {
 }
 const FFMPEG = findFfmpeg();
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Keep Studio at full speed while a fullscreen game covers it. Without these, Chromium
+// treats a fully covered window as hidden and slows its timers and drawing, which made
+// the stream video choppy and starved application audio.
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling');
 
 function testEncoder(name) {
   return new Promise((resolve) => {
@@ -162,6 +169,8 @@ ipcMain.handle('stream:start', async (_e, cfg) => {
     '-map', '0:v:0', '-map', '0:a:0?',
     ...encoderArgs(cfg),
     '-pix_fmt', 'yuv420p', '-r', String(cfg.fps), '-vf', `scale=${cfg.width}:${cfg.height}`,
+    // resync audio: fills tiny timing gaps / trims drift so audio stays smooth and in sync
+    '-af', 'aresample=async=1000:first_pts=0',
     '-c:a', 'aac', '-b:a', `${cfg.audioBitrate || 160}k`, '-ar', '48000', '-ac', '2',
     '-flags', '+global_header',
     '-f', 'tee', outputs.map((o) => o.spec).join('|'),

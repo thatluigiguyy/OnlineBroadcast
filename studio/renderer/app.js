@@ -703,7 +703,7 @@
       const node = actx.createScriptProcessor(2048, 1, 2);
       node.onaudioprocess = (ev) => {
         const a = ev.outputBuffer.getChannelData(0), b = ev.outputBuffer.getChannelData(1);
-        if (!playing && n < L * 0.06) { a.fill(0); b.fill(0); return; }
+        if (!playing && n < L * 0.12) { a.fill(0); b.fill(0); return; }
         playing = true;
         for (let i = 0; i < a.length; i++) {
           if (n >= 2) { a[i] = buf[r]; b[i] = buf[(r + 1) % L]; r = (r + 2) % L; n -= 2; } else { a[i] = 0; b[i] = 0; playing = false; }
@@ -712,7 +712,7 @@
       return { node, push: (f) => {
         for (let i = 0; i < f.length; i++) { buf[w] = f[i]; w = (w + 1) % L; }
         n = Math.min(L, n + f.length);
-        if (n > L * 0.25) { const drop = (n - Math.floor(L * 0.1)) & ~1; r = (r + drop) % L; n -= drop; }
+        if (n > L * 0.4) { const drop = (n - Math.floor(L * 0.18)) & ~1; r = (r + drop) % L; n -= drop; }
       } };
     });
   }

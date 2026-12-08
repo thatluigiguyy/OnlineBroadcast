@@ -1,7 +1,7 @@
 {
   "name": "onlinebroadcast-studio",
   "productName": "OnlineBroadcast Studio",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "OnlineBroadcast Studio - stream to Twitch, YouTube, Kick, TikTok and OnlineBroadcast with custom overlay elements",
   "author": "OnlineBroadcast",
   "main": "main.js",
