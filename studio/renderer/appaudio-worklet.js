@@ -1,14 +1,16 @@
 // Plays one app's captured sound (interleaved float32 stereo, 48 kHz) into Studio's mixer.
-// Jitter buffer: waits for ~120 ms of sound before starting, so short delays in delivery
-// (Studio busy drawing, the game hogging the PC) don't cause stutters. If more than
-// ~400 ms piles up it skips ahead to ~180 ms, so the sound never drifts behind the video.
-// When it runs dry it fades out instead of clicking, then refills before playing again.
+// Jitter buffer. Delivery from the capture helper comes in uneven bursts while Studio is
+// busy (measured: a few seconds at a time running slow, then catching up). So:
+//  - wait for 250 ms of sound before starting (a real cushion),
+//  - keep the catch-up data instead of throwing it away (only trim if over 1.5 s),
+//  - and when trimming, keep 600 ms so the next slow patch is covered too.
+// Music being a fraction of a second behind the video isn't noticeable; gaps are.
 const RATE = 48000 * 2;
-const START = RATE * 0.12, MAX = RATE * 0.4, KEEP = RATE * 0.18;
+const START = RATE * 0.25, MAX = RATE * 1.5, KEEP = RATE * 0.6;
 class AppAudioPlayer extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.buf = new Float32Array(RATE * 2); // 2 s ring (stereo samples)
+    this.buf = new Float32Array(RATE * 3); // 3 s ring (stereo samples)
     this.r = 0; this.w = 0; this.n = 0; this.playing = false; this.gain = 0;
     // Studio hands us a direct port from the capture helper ({ feed: MessagePort }),
     // so audio data arrives here on the audio thread, never via the busy page thread.
