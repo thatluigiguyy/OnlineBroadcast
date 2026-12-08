@@ -213,11 +213,16 @@ function extractPage(html, kind = 'generic') {
       const m = text.match(/[$£€]\s?([\d,]+(?:\.\d{1,2})?)\s*(?:raised\s*)?of\s*(?:a\s*)?[$£€]\s?([\d,]+(?:\.\d{1,2})?)\s*goal/i);
       if (m) { total = num(m[1]); target = num(m[2]); }
     }
+    // Ko-fi's public page only shows a whole percentage ("1% of $1200 goal"),
+    // never the amount, so keep the percentage as the real value and mark the
+    // dollar figure as an estimate.
+    let percent = null;
     if (total == null) {
       const m = text.match(/(\d{1,3}(?:\.\d+)?)\s*%\s*of\s*(?:a\s*)?[$£€]\s?([\d,]+(?:\.\d{1,2})?)\s*goal/i);
-      if (m) { target = num(m[2]); total = +(num(m[1]) / 100 * target).toFixed(2); }
+      if (m) { percent = num(m[1]); target = num(m[2]); total = +(percent / 100 * target).toFixed(2); }
     }
-    return total == null ? null : { total, target, currency: text.includes('£') ? 'GBP' : text.includes('€') ? 'EUR' : 'USD' };
+    const currency = text.includes('£') ? 'GBP' : text.includes('€') ? 'EUR' : 'USD';
+    return total == null ? null : percent == null ? { total, target, currency } : { total, target, currency, percent, approx: true };
   }
   const total = extractRaised(html);
   return total == null ? null : { total, target: firstNum(html, [/"goalAmount"\s*:\s*\{[^}]*?"amount"\s*:\s*"?([\d.]+)/i, /"goal_amount"\s*:\s*"?([\d.]+)/i]) };
@@ -540,8 +545,11 @@ class Integrations extends EventEmitter {
           if (html == null) html = await this.htmlFetcher(it.url);
           const got = extractPage(html, it.kind);
           if (!got) throw new Error(it.kind === 'kofi' ? 'no goal found - turn on a goal on your Ko-fi page' : 'could not find the raised total');
-          this.fund('page:' + it.url, it.source, { total: got.total, target: got.target, currency: got.currency || 'USD', label: host });
-          notes[it.source].push(`${host}: ${money(got.total, got.currency || 'USD')}${got.target ? ' of ' + money(got.target, got.currency || 'USD') : ''}`);
+          this.fund('page:' + it.url, it.source, { total: got.total, target: got.target, currency: got.currency || 'USD', label: host, percent: got.percent ?? null, approx: !!got.approx });
+          const goalTxt = got.target ? ' of ' + money(got.target, got.currency || 'USD') : '';
+          notes[it.source].push(got.percent != null
+            ? `${host}: ${got.percent}%${goalTxt} (this site only shows whole percents)`
+            : `${host}: ${money(got.total, got.currency || 'USD')}${goalTxt}`);
         } catch (e) { bad[it.source] = true; notes[it.source].push(`${host}: ${e.message}`); }
       }
       for (const src of sources) this.status(src, bad[src] ? 'error' : 'connected', (notes[src] || []).join(' · ') + ' (checked every minute)');

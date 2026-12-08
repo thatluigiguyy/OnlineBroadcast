@@ -407,6 +407,20 @@ async function runSelfTest() {
     await js(`(() => { const S = window.__studio; S.switchScene(S.data.scenes[0].id); S.data.scenes = S.data.scenes.filter(s => s.id !== 'altest'); S.syncMounts(); })()`);
     logs.push('alerts test done');
   }
+  // optional Ko-fi goal test: OB_SELFTEST_KOFI=1 - a percent-only source must show "37% of $1,200"
+  if (process.env.OB_SELFTEST_KOFI) {
+    await js(`(() => { const S = window.__studio, mk = S.makeElement;
+      S.data.scenes.push({ id: 'kftest', name: 'Ko-fi test', elements: [ mk('color', 0, 0, 1920, 1080),
+        mk('goal', 460, 300, 1000, 90, { title: 'New PC', track: 'kofi', target: 500 }),
+        mk('goal', 460, 460, 1000, 90, { title: 'All money', track: 'all', target: 1200 }) ] });
+      S.syncMounts(); S.switchScene('kftest'); })()`);
+    integ.fund('page:kofi-test', 'kofi', { total: 444, target: 1200, percent: 37, approx: true, label: 'ko-fi.com' });
+    await wait(3000);
+    const shot = await js(`document.getElementById('program').toDataURL('image/png')`);
+    fs.writeFileSync(path.join(SELFTEST, 'kofi-goal.png'), Buffer.from(shot.split(',')[1], 'base64'));
+    logs.push('kofi fund: ' + JSON.stringify(await js(`window.Studio.fundTotal('kofi')`)));
+    await js(`(() => { const S = window.__studio; S.switchScene(S.data.scenes[0].id); S.data.scenes = S.data.scenes.filter(s => s.id !== 'kftest'); S.syncMounts(); })()`);
+  }
   // optional auto-save test: OB_SELFTEST_AUTOSAVE=1 - type a Ko-fi link, click outside, Cancel, link must stay
   if (process.env.OB_SELFTEST_AUTOSAVE) {
     await js(`document.getElementById('btnSettings').click()`);

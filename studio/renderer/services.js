@@ -25,13 +25,17 @@
   Studio.funds = {}; // id -> { source, total, currency, target, label }
   /** source: 'pages' | 'paypal' | 'custom' | 'all' -> { total, currency, target } */
   Studio.fundTotal = (source) => {
-    let total = 0, currency = 'USD', target, found = false;
+    let total = 0, currency = 'USD', target, found = false, approx = false;
+    const hits = [];
     for (const f of Object.values(Studio.funds)) {
       if (source !== 'all' && f.source !== source) continue;
-      total += f.total || 0; currency = f.currency || currency; found = true;
+      total += f.total || 0; currency = f.currency || currency; found = true; hits.push(f);
+      if (f.approx) approx = true;
       if (f.target && !target) target = f.target;
     }
-    return { total: +total.toFixed(2), currency, target, found };
+    // A single source that only reports a percentage (Ko-fi) passes it through as-is.
+    const percent = hits.length === 1 && hits[0].percent != null ? hits[0].percent : null;
+    return { total: +total.toFixed(2), currency, target, found, approx, percent };
   };
 
   // ---------- Twitch chat ----------

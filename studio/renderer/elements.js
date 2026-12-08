@@ -583,7 +583,7 @@
           ['kofi', 'Money: Ko-fi goal'], ['bmac', 'Money: Buy Me a Coffee'], ['patreon', 'Money: Patreon (monthly)'], ['ghsponsors', 'Money: GitHub Sponsors (monthly)'],
           ['kickstarter', 'Money: Kickstarter'], ['indiegogo', 'Money: Indiegogo'], ['tiltify', 'Money: Tiltify'], ['givebutter', 'Money: Givebutter'],
           ['pages', 'Money: GoFundMe & other pages'], ['paypal', 'Money: PayPal received'], ['custom', 'Money: custom server / URL'], ['all', 'Money: all sources combined'],
-        ], hint: 'Money sources are set up in Settings ? Goal funding.' },
+        ], hint: 'Money sources are set up in Settings → Goal funding. Ko-fi only shares a whole percentage, so a Ko-fi goal shows "X% of goal".' },
         { key: 'current', label: 'Current (manual)', type: 'number', min: 0 },
         { key: 'extra', label: 'Add to money total (raised elsewhere)', type: 'number', min: 0, step: 0.5 },
         { key: 'target', label: 'Target', type: 'number', min: 1 },
@@ -596,7 +596,7 @@
       draw(ctx, el, rt) {
         const p = el.props;
         const track = p.track || (p.auto === false ? 'manual' : 'followers');
-        let cur = +p.current || 0, target = +p.target || 1, label;
+        let cur = +p.current || 0, target = +p.target || 1, label, exactPct = null;
         if (track === 'followers') { cur = window.Studio.hubInfo ? window.Studio.hubInfo.followers : 0; label = `${cur} / ${target}`; }
         else if (track === 'manual') label = `${cur} / ${target}`;
         else {
@@ -604,9 +604,13 @@
           cur = +(f.total + (+p.extra || 0)).toFixed(2);
           if (p.useSourceGoal !== false && f.target) target = f.target;
           const fmt = (v) => { try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: f.currency || 'USD', maximumFractionDigits: v % 1 ? 2 : 0 }).format(v); } catch { return '$' + v; } };
-          label = f.found || p.extra ? `${fmt(cur)} / ${fmt(target)}` : 'Not connected';
+          if (f.percent != null && !(+p.extra) && (p.useSourceGoal !== false || !f.target || f.target === target)) {
+            // Ko-fi gives only a percentage: show that, not a guessed amount.
+            exactPct = f.percent / 100;
+            label = `${f.percent}% of ${fmt(target)}`;
+          } else label = f.found || p.extra ? `${f.approx ? '~' : ''}${fmt(cur)} / ${fmt(target)}` : 'Not connected';
         }
-        const pct = Math.max(0, Math.min(1, cur / Math.max(1, target)));
+        const pct = Math.max(0, Math.min(1, exactPct != null ? exactPct : cur / Math.max(1, target)));
         rt.shown = rt.shown == null ? pct : rt.shown + (pct - rt.shown) * 0.08;
         const r = el.h / 2;
         ctx.fillStyle = p.bgColor; rr(ctx, 0, 0, el.w, el.h, r); ctx.fill();
