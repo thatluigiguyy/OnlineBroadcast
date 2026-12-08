@@ -241,6 +241,7 @@ ipcMain.handle('shell:open', (_e, p) => {
 // ---------- alert connections ----------
 const { Integrations, twitchDeviceStart, twitchDevicePoll } = require('./integrations');
 const integ = new Integrations();
+integ.htmlFetcher = (url) => require('./page-fetch').readPage(url);
 integ.on('event', (ev) => send('integration:event', ev));
 integ.on('status', (st) => send('integration:status', st));
 integ.on('tokens', (t) => send('integration:tokens', t));
@@ -405,6 +406,21 @@ async function runSelfTest() {
     await js(`document.getElementById('modal').classList.add('hidden')`);
     await js(`(() => { const S = window.__studio; S.switchScene(S.data.scenes[0].id); S.data.scenes = S.data.scenes.filter(s => s.id !== 'altest'); S.syncMounts(); })()`);
     logs.push('alerts test done');
+  }
+  // optional auto-save test: OB_SELFTEST_AUTOSAVE=1 - type a Ko-fi link, click outside, Cancel, link must stay
+  if (process.env.OB_SELFTEST_AUTOSAVE) {
+    await js(`document.getElementById('btnSettings').click()`);
+    await wait(2500);
+    await js(`(() => { const i = document.querySelector('input[placeholder="https://ko-fi.com/yourname"]');
+      i.value = 'https://ko-fi.com/autosavetest'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await wait(300);
+    await js(`document.getElementById('modal').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+    const stillOpen = await js(`!document.getElementById('modal').classList.contains('hidden')`);
+    await wait(2000);
+    await js(`[...document.querySelectorAll('.modal-actions .btn')].find(b => b.textContent === 'Cancel').click()`);
+    await wait(1000);
+    const kept = await js(`window.__studio.data.settings.integrations.kofiUrl`);
+    logs.push(`autosave: stayed open after outside click=${stillOpen}, kofiUrl after Cancel=${kept}`);
   }
   // optional element test: OB_SELFTEST_ELEMENTS=<folder with alert.gif, ding.wav, clip.mp4, s1.png, s2.png>
   if (process.env.OB_SELFTEST_ELEMENTS) {

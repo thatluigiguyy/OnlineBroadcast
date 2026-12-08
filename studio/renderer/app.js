@@ -140,9 +140,10 @@
     for (const k of kids.flat()) if (k != null) n.append(k.nodeType ? k : document.createTextNode(k));
     return n;
   }
-  function openModal(content) { const c = $('#modalCard'); c.replaceChildren(content); $('#modal').classList.remove('hidden'); }
+  // sticky: clicking outside the window does not close it (used by Settings)
+  function openModal(content, { sticky = false } = {}) { const c = $('#modalCard'); c.replaceChildren(content); $('#modal').dataset.sticky = sticky ? '1' : ''; $('#modal').classList.remove('hidden'); }
   function closeModal() { $('#modal').classList.add('hidden'); }
-  $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') closeModal(); });
+  $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal' && !$('#modal').dataset.sticky) closeModal(); });
 
   // ---------- canvas ----------
   const program = $('#program'), overlay = $('#overlay');
@@ -744,7 +745,12 @@
     }
   };
   studioApi.on('integration:status', (st) => { igStatus[st.id] = st; paintStatus(st.id); if (st.state === 'error' && st.detail) log(`${st.id}: ${st.detail}`, true); });
-  studioApi.on('integration:tokens', (t) => { Object.assign(data.settings.integrations, t); save(); });
+  // While Settings is open, igLive = { draft, last } so refreshed tokens reach the draft too.
+  let igLive = null;
+  studioApi.on('integration:tokens', (t) => {
+    Object.assign(data.settings.integrations, t); save();
+    if (igLive) { Object.assign(igLive.draft, t); igLive.last = JSON.stringify(igLive.draft); }
+  });
   studioApi.integrationsStatuses().then((all) => { Object.assign(igStatus, all || {}); for (const id of Object.keys(igStatus)) paintStatus(id); }).catch(() => {});
   const applyIntegrations = () => studioApi.integrationsConfigure({ ...data.settings.integrations });
 
@@ -789,7 +795,7 @@
           if (r.error) { msg.className = 'hint err-text'; msg.textContent = r.error; btn.disabled = false; return; }
           ig.twitchAccessSecret = r.access; ig.twitchRefreshSecret = r.refresh;
           try { const v = await fetch('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: `OAuth ${r.access}` } }).then((x) => x.json()); ig.twitchLogin = v.login || ''; } catch {}
-          renderTwitch(); toast('Twitch connected. Click Save to start listening.'); return;
+          renderTwitch(); toast('Twitch connected.'); return;
         }
         msg.className = 'hint err-text'; msg.textContent = 'The code expired. Try again.'; btn.disabled = false;
       } }, 'Log in with Twitch');
@@ -950,7 +956,7 @@
     };
     renderAccount();
 
-    openModal(h('div', {},
+    const settingsRoot = h('div', {},
       h('h2', {}, 'Settings'),
       h('p', { class: 'sub' }, 'Output quality, recording, where you stream to, and your OnlineBroadcast account.'),
       h('h4', {}, 'Video output'),
@@ -987,7 +993,23 @@
           for (const d of data.destinations) if (d.platform === 'hub' && !d.server) d.server = hubRtmp(ds.hubServer);
           if (oldW !== ds.width || oldH !== ds.height) rescale(oldW, oldH);
           applyResolution(); startLoop(); renderDestQuick(); connectHub(); applyIntegrations(); save(); closeModal(); toast('Settings saved');
-        } }, 'Save'))));
+        } }, 'Save')));
+    openModal(settingsRoot, { sticky: true });
+
+    // Alert connections and goal funding save themselves as you change them,
+    // so Cancel never loses them. Connections restart once typing settles.
+    const live = igLive = { draft: ds.integrations, last: JSON.stringify(ds.integrations) };
+    let applyAt = 0;
+    const syncIg = (final) => {
+      const now = JSON.stringify(ds.integrations);
+      if (now !== live.last) { live.last = now; data.settings.integrations = structuredClone(ds.integrations); save(); applyAt = Date.now() + 1500; }
+      if (applyAt && (final || Date.now() >= applyAt)) { applyAt = 0; applyIntegrations(); }
+    };
+    const igTick = setInterval(() => {
+      const open = settingsRoot.isConnected && !$('#modal').classList.contains('hidden');
+      if (!open) { clearInterval(igTick); syncIg(true); if (igLive === live) igLive = null; return; }
+      syncIg(false);
+    }, 600);
     if (focus === 'dest') document.getElementById('destHead').scrollIntoView();
     if (focus === 'alerts') document.getElementById('alertsHead').scrollIntoView();
   }

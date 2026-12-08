@@ -519,6 +519,7 @@ class Integrations extends EventEmitter {
   // ---- fundraiser pages ----
   startPageWatch(items) {
     let closed = false, timer;
+    const useBrowser = new Set(items.filter((i) => i.kind === 'kofi').map((i) => i.url));
     const sources = [...new Set(items.map((i) => i.source))];
     const loop = async () => {
       if (closed) return;
@@ -527,9 +528,17 @@ class Integrations extends EventEmitter {
         const host = (() => { try { return new URL(it.url).hostname.replace(/^www\./, ''); } catch { return it.url; } })();
         (notes[it.source] = notes[it.source] || []);
         try {
-          const r = await fetch(it.url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' + UA, Accept: 'text/html,application/json' } });
-          if (!r.ok) throw new Error(r.status === 403 ? 'the site blocked the check (403)' : `HTTP ${r.status}`);
-          const got = extractPage(await r.text(), it.kind);
+          let html = null;
+          // Sites behind bot protection (Ko-fi and others) refuse plain requests,
+          // so those are opened in a hidden built-in browser window instead.
+          if (!(this.htmlFetcher && useBrowser.has(it.url))) {
+            const r = await fetch(it.url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' + UA, Accept: 'text/html,application/json' } }).catch((e) => ({ ok: false, status: 0, err: e }));
+            if (r.ok) html = await r.text();
+            else if (!this.htmlFetcher || ![0, 403, 429, 503].includes(r.status)) throw new Error(r.status === 403 ? 'the site blocked the check (403)' : r.err ? r.err.message : `HTTP ${r.status}`);
+            else useBrowser.add(it.url);
+          }
+          if (html == null) html = await this.htmlFetcher(it.url);
+          const got = extractPage(html, it.kind);
           if (!got) throw new Error(it.kind === 'kofi' ? 'no goal found - turn on a goal on your Ko-fi page' : 'could not find the raised total');
           this.fund('page:' + it.url, it.source, { total: got.total, target: got.target, currency: got.currency || 'USD', label: host });
           notes[it.source].push(`${host}: ${money(got.total, got.currency || 'USD')}${got.target ? ' of ' + money(got.target, got.currency || 'USD') : ''}`);
